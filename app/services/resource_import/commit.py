@@ -87,6 +87,21 @@ def _session_page_titles(session: dict[str, Any], count: int) -> list[str] | Non
     return titles
 
 
+def _reset_resource_import_commit_progress(session: dict[str, Any]) -> None:
+    """Clear the commit progress snapshot after a rejected commit.
+
+    The wizard polls ``/status`` while a commit runs. A rejected commit never
+    wrote to the database, so the session must look ready again or the next
+    retry would be shown as "still processing".
+    """
+    for key in ("commit_status", "commit_progress", "commit_total", "commit_message"):
+        session.pop(key, None)
+    try:
+        _write_resource_import_session(session)
+    except Exception:
+        logger.exception("Failed to reset import commit progress for %s", session.get("session_id"))
+
+
 def _commit_resource_iteration_sync(
     session_id: str,
     resource_id: int,
@@ -318,18 +333,6 @@ def _commit_resource_import_sync(
                         raise HTTPException(403, "部分要复用的素材已无可见权限，请重新选择")
                 elif not can_manage_resource(db, row, user):
                     raise HTTPException(403, "迭代或覆盖已有素材需要管理权限")
-        overwrite_ids = [int(entry["resource_id"]) for entry in actions.values() if entry["action"] == "overwrite"]
-        if overwrite_ids:
-            placeholders = ",".join("?" for _ in overwrite_ids)
-            active_shares = db.execute(
-                f"""SELECT COUNT(*) FROM show_share_pages p
-                    JOIN resource_versions v ON v.id = p.version_id
-                    JOIN show_share_tokens st ON st.id = p.share_id
-                    WHERE v.resource_id IN ({placeholders}) AND st.revoked_at IS NULL AND st.expires_at > ?""",
-                [*overwrite_ids, now_iso()],
-            ).fetchone()[0]
-            if active_shares:
-                raise HTTPException(409, "部分素材当前版本仍被生效中的分享链接引用，请先撤销分享")
 
         # The commit request holds the session lease for the whole transaction,
         # so publish progress through the session snapshot instead of committing
@@ -442,16 +445,26 @@ def _commit_resource_import_sync(
             db.execute("BEGIN IMMEDIATE")
         overwrite_ids = [int(item["target_id"]) for item in prepared if item["action"] == "overwrite"]
         if overwrite_ids:
+            # Overwriting a page an active share still displays is allowed: the
+            # operator may be updating that shared deck on purpose, and the
+            # share keeps pointing at the same version row. Record which live
+            # shares picked up the new bytes so the change stays auditable.
             placeholders = ",".join("?" for _ in overwrite_ids)
-            active_shares = db.execute(
-                f"""SELECT COUNT(*) FROM show_share_pages p
-                    JOIN resource_versions v ON v.id = p.version_id
-                    JOIN show_share_tokens st ON st.id = p.share_id
-                    WHERE v.resource_id IN ({placeholders}) AND st.revoked_at IS NULL AND st.expires_at > ?""",
-                [*overwrite_ids, now_iso()],
-            ).fetchone()[0]
-            if active_shares:
-                raise HTTPException(409, "部分素材当前版本仍被生效中的分享链接引用，请先撤销分享")
+            affected_shares = [
+                int(row["id"])
+                for row in db.execute(
+                    f"""SELECT DISTINCT st.id FROM show_share_pages p
+                        JOIN resource_versions v ON v.id = p.version_id
+                        JOIN show_share_tokens st ON st.id = p.share_id
+                        WHERE v.resource_id IN ({placeholders}) AND st.revoked_at IS NULL AND st.expires_at > ?""",
+                    [*overwrite_ids, now_iso()],
+                ).fetchall()
+            ]
+            if affected_shares:
+                logger.warning(
+                    "导入覆盖了生效中分享引用的素材 session_id=%s resource_ids=%s share_ids=%s",
+                    session_id, overwrite_ids, affected_shares,
+                )
 
         session["commit_message"] = "正在写入素材库…"
         for item in prepared:
@@ -598,6 +611,17 @@ def _commit_resource_import_sync(
                 (len(resource_ids), len(resource_ids), json.dumps(result, ensure_ascii=False), json.dumps(task_params, ensure_ascii=False), task_id),
             )
         db.commit()
+    except HTTPException:
+        # A rejected commit (permission change, page conflict, stale version)
+        # is actionable: roll back, drop the staged uploads and keep the
+        # verified preview session so the operator can fix the cause and retry
+        # without re-uploading and re-rendering the whole deck.
+        db.rollback()
+        _delete_resource_files(uploaded_refs, [])
+        for directory in created_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+        _reset_resource_import_commit_progress(session)
+        raise
     except Exception as exc:
         logger.exception("Resource import commit failed session_id=%s", session_id)
         db.rollback()

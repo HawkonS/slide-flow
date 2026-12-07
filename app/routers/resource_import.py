@@ -149,7 +149,7 @@ def touch_resource_import(
         try:
             stack.enter_context(_resource_import_operation(session))
         except HTTPException as exc:
-            if exc.status_code != 409:
+            if exc.status_code != 423:
                 raise
             return {
                 "ok": True,

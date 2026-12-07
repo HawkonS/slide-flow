@@ -182,7 +182,10 @@ def _resource_import_operation(session: dict[str, Any], *, wait: bool = False):
             flags = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
             fcntl.flock(handle.fileno(), flags)
         except BlockingIOError as exc:
-            raise HTTPException(409, "该导入会话正在处理中，请稍后再试") from exc
+            # 423 Locked marks the session as busy so clients do not confuse it
+            # with an actionable business conflict such as a page that is still
+            # referenced by an active share link.
+            raise HTTPException(423, "该导入会话正在处理中，请稍后再试") from exc
         yield
     finally:
         try:

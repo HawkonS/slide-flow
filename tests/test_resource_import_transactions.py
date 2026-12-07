@@ -309,6 +309,82 @@ class ResourceImportTransactionTests(unittest.TestCase):
             [("import_reuse", existing_id)],
         )
 
+    def test_overwrite_replaces_a_page_an_active_share_still_displays(self):
+        """Overwriting a shared page replaces its bytes in place.
+
+        An operator updating a deck that is already shared expects the import
+        to land; the share keeps pointing at the same version row, so viewers
+        immediately see the new page. The old guard rejected the whole batch
+        with a 409 the UI could not show.
+        """
+        session = self.session(sid="9" * 32, slides=2)
+        existing_png = self.imports / "existing.png"
+        Image.new("RGB", (160, 90), (1, 2, 3)).save(existing_png)
+        self.db.execute(
+            """INSERT INTO resources (detail_token, name, owner_id, subject, tags, status,
+               visibility_scope, management_scope, secrecy_level, current_version,
+               updated_by, created_at, updated_at)
+               VALUES ('shared-token', '被分享的素材', 1, '', '', '可用', 'private', 'private', '', 1, 1, ?, ?)""",
+            (now_iso(), now_iso()),
+        )
+        existing_id = int(self.db.execute("SELECT last_insert_rowid()").fetchone()[0])
+        version = self.insert_version_fixture(
+            self.db, resource_id=existing_id, version_no=1, ppt_path=existing_png,
+            png_path=existing_png, common_remark_html="", change_note="", created_by=1,
+        )
+        self.db.execute(
+            "INSERT INTO show_share_tokens (id, revoked_at, expires_at) VALUES (5, NULL, ?)",
+            ("2999-01-01T00:00:00Z",),
+        )
+        self.db.execute("INSERT INTO show_share_pages (share_id, version_id) VALUES (5, ?)", (int(version["id"]),))
+        self.db.commit()
+
+        payload = dict(self.payload, actions={"0": {"action": "overwrite", "resource_id": existing_id}})
+        result = asyncio.run(self.commit(session["session_id"], payload=payload))
+
+        self.assertEqual(result["overwritten"], 1)
+        self.assertEqual(result["resource_ids"][0], existing_id)
+        replaced = self.db.execute(
+            "SELECT ppt_path, png_path FROM resource_versions WHERE id = ?", (int(version["id"]),)
+        ).fetchone()
+        self.assertNotEqual(replaced["ppt_path"], str(existing_png))
+        self.assertTrue(Path(replaced["ppt_path"]).is_file())
+        self.assertTrue(Path(replaced["png_path"]).is_file())
+        # The share still pages the same version row, now carrying the new bytes.
+        share_page = self.db.execute(
+            "SELECT version_id FROM show_share_pages WHERE share_id = 5"
+        ).fetchone()
+        self.assertEqual(int(share_page["version_id"]), int(version["id"]))
+        self.assertEqual(
+            [tuple(row) for row in self.db.execute("SELECT action FROM resource_dedup_events").fetchall()],
+            [("import_overwrite",)],
+        )
+
+    def test_rejected_after_staging_clears_progress_and_staged_assets(self):
+        session = self.session(sid="8" * 32, slides=2)
+        real_persist = import_commit.persist_asset
+        staged: list[Path] = []
+
+        def persist_then_reject(path, kind):
+            if len(staged) == 1:
+                raise HTTPException(409, "第 2 页与已有素材冲突")
+            ref = real_persist(path, kind)
+            staged.append(Path(ref))
+            return ref
+
+        with patch.object(import_commit, "persist_asset", side_effect=persist_then_reject):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(self.commit(session["session_id"], payload=self.payload))
+
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caught.exception.detail, "第 2 页与已有素材冲突")
+        self.assertEqual(len(staged), 1)
+        self.assertFalse(staged[0].exists(), "staged uploads must be removed on a rejected commit")
+        stored = import_sessions._load_resource_import_session_file(session["session_id"])
+        self.assertNotIn("commit_status", stored, "progress must be cleared so the retry is usable")
+        self.assertTrue(Path(session["temp_dir"]).is_dir())
+        self.assertEqual(self.count("resources"), 0)
+
     def test_duplicate_check_finds_an_existing_page(self):
         session = self.session(sid="f" * 32, slides=2)
         existing_png = self.imports / "existing.png"
@@ -645,11 +721,11 @@ class ResourceImportTransactionTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as caught:
                 with import_sessions._resource_import_operation(session):
                     self.fail("two leases acquired for one session")
-            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(caught.exception.status_code, 423)
             with self.assertRaises(HTTPException) as still_locked:
                 with import_sessions._resource_import_operation(session):
                     self.fail("failed competitor released the original lease")
-            self.assertEqual(still_locked.exception.status_code, 409)
+            self.assertEqual(still_locked.exception.status_code, 423)
         with import_sessions._resource_import_operation(session):
             pass  # A conflict must not accidentally release the first lease.
 
@@ -799,7 +875,7 @@ class ResourceImportTransactionTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as conflict:
                     with import_sessions._resource_import_operation(session):
                         self.fail("session lease released before worker completion")
-                self.assertEqual(conflict.exception.status_code, 409)
+                self.assertEqual(conflict.exception.status_code, 423)
                 with self.assertRaises(HTTPException) as capacity:
                     await import_jobs._run_resource_import_job(lambda: "competing worker")
                 self.assertEqual(capacity.exception.status_code, 429)
