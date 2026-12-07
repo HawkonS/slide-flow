@@ -444,3 +444,14 @@ export async function iterateUpgradeShow(
     json: payload,
   });
 }
+
+// 把另一个放映的最新版本合并为当前放映的最新版本；来源放映会被删除
+export async function mergeShow(
+  showId: number,
+  payload: import("./types").ShowMergeRequest,
+): Promise<import("./types").ShowMergeResponse> {
+  return api<import("./types").ShowMergeResponse>(`/api/shows/${showId}/merge`, {
+    method: "POST",
+    json: payload,
+  });
+}

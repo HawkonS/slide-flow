@@ -18,7 +18,7 @@ from app.config import (
 from app.core.bootstrap import prepare_initial_admin
 from app.core.fonts import normalize_font_name
 
-DB_SCHEMA_VERSION = 36
+DB_SCHEMA_VERSION = 37
 
 
 def is_sqlite_busy_error(exc: BaseException) -> bool:
@@ -950,6 +950,11 @@ def init_db() -> None:
 
 def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
     """Apply additive, idempotent migrations without requiring data deletion."""
+    # Schema 37 briefly carried a resource-version source table for an
+    # abandoned feature. The table was never part of the show merge contract,
+    # so remove it without lowering user_version (older local databases must
+    # not be told the schema is newer than this build).
+    db.execute("DROP TABLE IF EXISTS resource_version_sources")
     _migrate_task_type_constraint(db)
     task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
     if "archived_at" not in task_columns:

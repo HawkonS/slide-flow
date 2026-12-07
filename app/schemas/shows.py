@@ -85,5 +85,14 @@ class ShowIterateUpgradePayload(ShowPayload):
     name: ShowName | None = None                # 可选的新版本名称
 
 
+class ShowMergePayload(ShowPayload):
+    """把另一个放映的最新版本合并为当前放映的最新版本。"""
+
+    source_show_id: PositiveId
+    name: ShowName | None = None
+    change_note: str = Field(default="", max_length=5000)
+    confirm_source_deletion: bool = False
+
+
 class ShowRemarkPayload(ShowPayload):
     content_html: str = Field(default="", max_length=100_000)

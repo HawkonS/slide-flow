@@ -4,8 +4,8 @@
 updated on 2026-11-15 from `app.main.app`. The capture imported the application
 but did not enter its startup/lifespan or initialize the live database.
 
-The baseline contains 239 registered routes (237 HTTP, one WebSocket and one
-static mount) and 193 OpenAPI paths. It includes the reviewed setup,
+The baseline contains 240 registered routes (238 HTTP, one WebSocket and one
+static mount) and 194 OpenAPI paths. It includes the reviewed setup,
 password-reset, paginated user management, bounded user search, managed user
 avatar, resource-share, renderer-font-task, renderer batch-source and bounded log-tail contracts,
 plus persistent system-upgrade status.
@@ -58,3 +58,9 @@ and reports the current deadline so the page can explain it. GET
 answer `expired` when neither a commit receipt nor a live session remains, which
 lets the recovery screen clear its pointer instead of asking the operator to
 keep guessing. Only this route was added; no existing route or model changed.
+
+The show-merge review adds POST `/api/shows/{show_id}/merge` and the
+`ShowMergePayload` model. It copies the source series' latest page composition
+into a new target version, then deletes the source series and its share links.
+The target keeps its own name, owner, permissions and tags. No existing route
+or model changed.

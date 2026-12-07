@@ -1540,6 +1540,14 @@
     ]
   },
   {
+    "path": "/api/shows/{show_id}/merge",
+    "name": "merge_show",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/shows/{show_id}/remarks/{resource_id}",
     "name": "get_show_remark",
     "kind": "http",

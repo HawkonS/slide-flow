@@ -9098,6 +9098,58 @@
         }
       }
     },
+    "/api/shows/{show_id}/merge": {
+      "post": {
+        "summary": "Merge Show",
+        "description": "把另一个放映的最新版本合并为当前放映的最新版本。\n\n当前放映保留自己的名称、所有者、权限与标签；来源放映的最新页面组合\n被复制成当前放映的下一版本，随后来源放映的整条系列连同分享链接一起\n删除。来源素材本身不会被删除。",
+        "operationId": "merge_show_api_shows__show_id__merge_post",
+        "parameters": [
+          {
+            "name": "show_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Show Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShowMergePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Merge Show Api Shows  Show Id  Merge Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shows/{show_id}/remarks/{resource_id}": {
       "get": {
         "summary": "Get Show Remark",
@@ -12953,6 +13005,46 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ShowIterateUpgradePayload"
+      },
+      "ShowMergePayload": {
+        "properties": {
+          "source_show_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Show Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change_note": {
+            "type": "string",
+            "maxLength": 5000,
+            "title": "Change Note",
+            "default": ""
+          },
+          "confirm_source_deletion": {
+            "type": "boolean",
+            "title": "Confirm Source Deletion",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_show_id"
+        ],
+        "title": "ShowMergePayload",
+        "description": "把另一个放映的最新版本合并为当前放映的最新版本。"
       },
       "ShowRemarkPayload": {
         "properties": {

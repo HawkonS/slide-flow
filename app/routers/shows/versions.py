@@ -16,6 +16,7 @@ from app.services.files import asset_preview_url
 from app.schemas.shows import (
     ShowIteratePayload,
     ShowIterateUpgradePayload,
+    ShowMergePayload,
     ShowUpgradePayload,
 )
 from app.services.shows import (
@@ -32,6 +33,7 @@ from fastapi import Depends
 from fastapi import HTTPException
 from typing import Any
 import sqlite3
+import uuid
 
 router = APIRouter()
 
@@ -456,4 +458,221 @@ def get_resource_diff(
         "versions_between": versions_between,
         "common_remark_diff": common_remark_diff,
         "show_remark_html": show_remark_html,
+    }
+
+
+def _show_series_members(db: sqlite3.Connection, row: sqlite3.Row) -> list[sqlite3.Row]:
+    """Return all versions that form one logical show series."""
+    if row["series_id"]:
+        return db.execute(
+            "SELECT * FROM shows WHERE series_id = ? ORDER BY version_no, id",
+            (row["series_id"],),
+        ).fetchall()
+    return [row]
+
+
+def _show_series_latest(db: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row:
+    members = _show_series_members(db, row)
+    return max(members, key=lambda item: (int(item["version_no"]), int(item["id"])))
+
+
+@router.post("/api/shows/{show_id}/merge")
+def merge_show(
+    show_id: int,
+    payload: ShowMergePayload,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, Any]:
+    """把另一个放映的最新版本合并为当前放映的最新版本。
+
+    当前放映保留自己的名称、所有者、权限与标签；来源放映的最新页面组合
+    被复制成当前放映的下一版本，随后来源放映的整条系列连同分享链接一起
+    删除。来源素材本身不会被删除。
+    """
+    if not payload.confirm_source_deletion:
+        raise HTTPException(409, "合并会删除来源放映，请先确认")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        target = _show_row(db, show_id)
+        if not can_manage_show(db, target, user):
+            raise HTTPException(403, "无管理权限")
+        target_latest = _show_series_latest(db, target)
+        if int(target_latest["id"]) != int(target["id"]):
+            raise HTTPException(409, "请先切换到该放映的最新版本再合并")
+        source_requested = _show_row(db, payload.source_show_id)
+        source_members = _show_series_members(db, source_requested)
+        for member in source_members:
+            if not can_manage_show(db, member, user):
+                raise HTTPException(403, "对来源放映的部分版本无管理权限")
+        source_latest = _show_series_latest(db, source_requested)
+        if int(target["id"]) == int(source_latest["id"]):
+            raise HTTPException(400, "不能把放映合并到自身")
+        if (
+            target["series_id"]
+            and source_latest["series_id"]
+            and target["series_id"] == source_latest["series_id"]
+        ):
+            raise HTTPException(400, "来源放映属于当前放映的同一版本系列")
+
+        pages = db.execute(
+            """
+            SELECT sr.resource_id AS page_resource_id,
+                   sr.version_no AS page_version_no,
+                   sr.is_hidden AS page_is_hidden,
+                   r.*,
+                   v.id AS merged_version_id,
+                   v.deleted_at AS version_deleted_at,
+                   v.png_path AS merged_png_path
+            FROM show_resources sr
+            JOIN resources r ON r.id = sr.resource_id
+            LEFT JOIN resource_versions v
+              ON v.resource_id = sr.resource_id AND v.version_no = sr.version_no
+            WHERE sr.show_id = ?
+            ORDER BY sr.sort_order, sr.resource_id
+            """,
+            (int(source_latest["id"]),),
+        ).fetchall()
+        total_pages = int(db.execute(
+            "SELECT COUNT(*) FROM show_resources WHERE show_id = ?",
+            (int(source_latest["id"]),),
+        ).fetchone()[0])
+        if total_pages == 0:
+            raise HTTPException(400, "来源放映没有页面，无法合并")
+        if len(pages) != total_pages:
+            raise HTTPException(409, "来源放映包含失效页面，请先清理来源后再合并")
+        for page in pages:
+            if page["deleted_at"]:
+                raise HTTPException(409, "来源放映包含已删除的页面素材，请先清理来源后再合并")
+            if (
+                page["merged_version_id"] is None
+                or page["version_deleted_at"]
+                or not page["merged_png_path"]
+            ):
+                raise HTTPException(409, "来源放映包含失效的页面版本，请先清理来源后再合并")
+            if not can_view_resource(db, page, user):
+                raise HTTPException(403, "来源放映包含无可见权限的页面素材")
+
+        target_series_id = target["series_id"]
+        if target_series_id:
+            max_version = db.execute(
+                "SELECT MAX(version_no) FROM shows WHERE series_id = ?",
+                (target_series_id,),
+            ).fetchone()[0]
+            new_version_no = (int(max_version) if max_version is not None else 0) + 1
+        else:
+            # Legacy standalone row: isolate it before grouping it into a series.
+            target_series_id = uuid.uuid4().hex[:10]
+            db.execute(
+                "UPDATE shows SET series_id = ? WHERE id = ?",
+                (target_series_id, show_id),
+            )
+            new_version_no = int(target["version_no"]) + 1
+
+        change_note = payload.change_note.strip() or (
+            f"合并《{source_latest['name']}》v{source_latest['version_no']}"
+        )
+        ts = now_iso()
+        db.execute(
+            """
+            INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope,
+                               management_scope, is_standard, series_id, version_no,
+                               change_note, updated_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name or target["name"], target["owner_id"], target["subject"],
+                target["tags"], target["status"], target["visibility_scope"],
+                target["management_scope"], target["is_standard"], target_series_id,
+                new_version_no, change_note, user["id"], ts, ts,
+            ),
+        )
+        new_show_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+        set_entity_tags(
+            db,
+            relation_table="show_tags",
+            entity_column="show_id",
+            entity_id=new_show_id,
+            names=entity_tag_names(
+                db,
+                relation_table="show_tags",
+                entity_column="show_id",
+                entity_id=int(target["id"]),
+                fallback=target["tags"] or "",
+            ),
+            cache_table="shows",
+            created_by=int(user["id"]),
+        )
+        visible_ids = _show_scope_user_ids(db, "show_visibility", int(target["id"]))
+        manage_ids = _show_scope_user_ids(db, "show_management", int(target["id"]))
+        manage_tags = _show_scope_tag_names(db, int(target["id"]), "show_management_tags")
+        _set_show_scope_users(db, "show_visibility", new_show_id, visible_ids)
+        _set_show_scope_tags(db, new_show_id, _show_scope_tag_names(db, int(target["id"])))
+        _set_show_scope_users(db, "show_management", new_show_id, manage_ids)
+        _set_show_scope_tags(db, new_show_id, manage_tags, "show_management_tags")
+
+        for sort_order, page in enumerate(pages):
+            db.execute(
+                "INSERT INTO show_resources (show_id, resource_id, version_no, sort_order, is_hidden) VALUES (?, ?, ?, ?, ?)",
+                (
+                    new_show_id,
+                    int(page["page_resource_id"]),
+                    int(page["page_version_no"]),
+                    sort_order,
+                    int(page["page_is_hidden"]),
+                ),
+            )
+        db.execute(
+            """
+            INSERT INTO show_remarks (show_id, resource_id, user_id, content_html, updated_at)
+            SELECT ?, rm.resource_id, rm.user_id, rm.content_html, rm.updated_at
+            FROM show_remarks rm
+            JOIN show_resources sr ON sr.show_id = ? AND sr.resource_id = rm.resource_id
+            WHERE rm.show_id = ?
+            """,
+            (new_show_id, int(source_latest["id"]), int(source_latest["id"])),
+        )
+
+        source_ids = [int(member["id"]) for member in source_members]
+        source_marks = ",".join("?" for _ in source_ids)
+        pins = db.execute(
+            f"SELECT user_id, pinned_at FROM user_pinned_shows WHERE show_id IN ({source_marks})",
+            source_ids,
+        ).fetchall()
+        pins_transferred = 0
+        for pin in pins:
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO user_pinned_shows (user_id, show_id, pinned_at) VALUES (?, ?, ?)",
+                (int(pin["user_id"]), new_show_id, pin["pinned_at"]),
+            )
+            pins_transferred += max(0, int(cursor.rowcount))
+        share_stats = db.execute(
+            f"""
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END), 0) AS active
+            FROM show_share_tokens
+            WHERE show_id IN ({source_marks})
+            """,
+            [now_iso(), *source_ids],
+        ).fetchone()
+        db.execute(f"DELETE FROM shows WHERE id IN ({source_marks})", source_ids)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "show": _serialize_show(db, _show_row(db, new_show_id), user),
+        "merge": {
+            "source_show_id": int(source_latest["id"]),
+            "source_name": source_latest["name"],
+            "source_version_no": int(source_latest["version_no"]),
+            "source_version_count": len(source_ids),
+            "source_page_count": len(pages),
+            "source_share_count": int(share_stats["total"] or 0),
+            "source_active_share_count": int(share_stats["active"] or 0),
+            "source_was_standard": bool(source_latest["is_standard"]),
+            "pins_transferred": pins_transferred,
+            "new_version_no": new_version_no,
+        },
     }

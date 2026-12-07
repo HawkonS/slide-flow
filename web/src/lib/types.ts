@@ -347,3 +347,26 @@ export interface UpdateInfo {
 export interface CheckUpdatesResponse {
   updates: UpdateInfo[];
 }
+
+export interface ShowMergeRequest {
+  source_show_id: number;
+  name?: string;
+  change_note: string;
+  confirm_source_deletion: boolean;
+}
+
+export interface ShowMergeResponse {
+  show: Show;
+  merge: {
+    source_show_id: number;
+    source_name: string;
+    source_version_no: number;
+    source_version_count: number;
+    source_page_count: number;
+    source_share_count: number;
+    source_active_share_count: number;
+    source_was_standard: boolean;
+    pins_transferred: number;
+    new_version_no: number;
+  };
+}
