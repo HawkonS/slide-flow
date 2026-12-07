@@ -843,7 +843,10 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       }
       completeCommit(sessionId, result.created);
     } catch (error) {
-      const processing = error instanceof ApiError && error.status === 409;
+      // 423 = the session lease is held by another in-flight request. Any other
+      // conflict (for example a page still referenced by an active share) is a
+      // real rejection the operator has to fix, so show the server's message.
+      const processing = error instanceof ApiError && error.status === 423;
       const sessionGone = error instanceof ApiError && (error.status === 404 || error.status === 410);
       const uncertain = !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
       if (sessionGone) {

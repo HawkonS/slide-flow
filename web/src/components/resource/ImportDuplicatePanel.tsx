@@ -48,7 +48,7 @@ export interface DuplicatesResponse {
 const ACTION_HINTS: Record<DuplicateAction, string> = {
   reuse: "沿用已有素材，不导入这页的新内容",
   iterate: "给已有素材新增一个版本，已有放映仍使用旧版本",
-  overwrite: "直接替换已有素材当前版本，引用它的放映会立即看到新内容，不能撤销",
+  overwrite: "直接替换已有素材当前版本，引用它的放映和生效中的分享会立即看到新内容，不能撤销",
   new: "另建一个素材，已有素材完全不动",
 };
 
@@ -219,7 +219,7 @@ export function ImportDuplicatePanel({
 
       {confirmOverwrite && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-          <span>全部覆盖会直接替换这些已有素材的当前版本内容，不能撤销。确定吗？</span>
+          <span>全部覆盖会直接替换这些已有素材的当前版本内容，引用它们的放映和生效中的分享也会立即变成新内容，且不能撤销。确定吗？</span>
           <Button type="button" size="sm" variant="destructive" onClick={() => { onApplyAll("overwrite"); setConfirmOverwrite(false); }}>确认全部覆盖</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmOverwrite(false)}>取消</Button>
         </div>
@@ -253,7 +253,7 @@ export function ImportDuplicatePanel({
       )}
 
       {counts.overwrite > 0 && (
-        <p className="mt-2 text-xs text-amber-700">覆盖会直接替换已有素材当前版本的内容，不能撤销；有生效分享链接的素材会被拒绝。</p>
+        <p className="mt-2 text-xs text-amber-700">覆盖会直接替换已有素材当前版本的内容，不能撤销；引用该素材的放映和生效中的分享链接会立即显示新内容。</p>
       )}
       {!skipped && matches.length > 0 && (
         <>
