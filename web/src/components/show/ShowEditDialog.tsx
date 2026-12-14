@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/select";
 import { TagInput } from "@/components/resource/TagInput";
 import { UserPicker } from "@/components/resource/UserPicker";
-import { MetadataTagSelect, useMetadataTagOptions } from "@/components/resource/MetadataTagSelect";
+import { MetadataTagSelect } from "@/components/resource/MetadataTagSelect";
 import { ResourcePicker } from "@/components/show/ResourcePicker";
 import {
   DeleteScopeDialog,
@@ -108,7 +108,6 @@ export function ShowEditDialog({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const { options: statusOptions } = useMetadataTagOptions("status");
   const config = usePublicConfig();
   const defaultsInitialized = React.useRef(false);
   const formTouched = React.useRef(false);
@@ -180,6 +179,8 @@ export function ShowEditDialog({
     onSuccess: () => {
       toast.success(isCreate ? "放映已创建" : "放映已更新");
       queryClient.invalidateQueries({ queryKey: ["shows"] });
+      queryClient.invalidateQueries({ queryKey: ["show-detail"] });
+      queryClient.invalidateQueries({ queryKey: ["home", "pins"] });
       onOpenChange(false);
     },
     onError: (err: Error) => {
@@ -247,12 +248,12 @@ export function ShowEditDialog({
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] max-w-6xl flex-col overflow-hidden">
+      <DialogContent className={`flex max-h-[90vh] ${isCreate ? "max-w-6xl" : "max-w-3xl"} flex-col overflow-hidden`}>
         <DialogHeader>
           <DialogTitle>
             {isCreate ? "创建放映" : "编辑信息"}
           </DialogTitle>
-          <DialogDescription className="sr-only">
+          <DialogDescription>
             {isCreate
               ? "创建新的放映，选择要包含的资源并配置元数据与访问范围"
               : "修改放映的元数据与访问范围"}
@@ -291,24 +292,13 @@ export function ShowEditDialog({
             </div>
 
             <div className="grid gap-1.5">
-              <Label>状态</Label>
-              <Select
+              <Label htmlFor="show-status">状态</Label>
+              <MetadataTagSelect
+                domain="status"
+                id="show-status"
                 value={form.status}
-                onValueChange={(v) =>
-                  setForm({ ...form, status: v as FormState["status"] })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {statusOptions.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                onChange={(value) => setForm({ ...form, status: value })}
+              />
             </div>
           </div>
 
