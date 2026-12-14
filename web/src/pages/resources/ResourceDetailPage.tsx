@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   FileKey2,
+  GitMerge,
   Link2,
   Loader2,
   Maximize,
@@ -26,6 +27,7 @@ import { toast } from "sonner";
 import { CommonRemarkView, PersonalRemarkEditor } from "@/components/resource/ResourceDetailDialog";
 import { ResourceDownloadDialog } from "@/components/resource/ResourceDownloadDialog";
 import { ResourceEditDialog } from "@/components/resource/ResourceEditDialog";
+import { ResourceMergeDialog } from "@/components/resource/ResourceMergeDialog";
 import { ResourceNewVersionDialog } from "@/components/resource/ResourceNewVersionDialog";
 import { ResourcePreviewDialog } from "@/components/resource/ResourcePreviewDialog";
 import { SmartTaggingDialog } from "@/components/common/SmartTaggingDialog";
@@ -329,6 +331,7 @@ export function ResourceDetailPage() {
   };
   const [editOpen, setEditOpen] = React.useState(false);
   const [newVersionOpen, setNewVersionOpen] = React.useState(false);
+  const [mergeOpen, setMergeOpen] = React.useState(false);
   const [downloadCtx, setDownloadCtx] = React.useState<{ resource: Resource; version: ResourceVersion } | null>(null);
   const [previewResource, setPreviewResource] = React.useState<Resource | null>(null);
   const [linksOpen, setLinksOpen] = React.useState(false);
@@ -338,6 +341,7 @@ export function ResourceDetailPage() {
   React.useEffect(() => {
     setEditOpen(false);
     setNewVersionOpen(false);
+    setMergeOpen(false);
     setDownloadCtx(null);
     setPreviewResource(null);
     setLinksOpen(false);
@@ -510,6 +514,11 @@ export function ResourceDetailPage() {
             </Button>
           )}
           {resource.can_manage && (
+            <Button variant="outline" size="sm" className="h-8 gap-1.5 border-border/70 px-2.5 text-muted-foreground shadow-none hover:text-foreground" onClick={() => setMergeOpen(true)}>
+              <GitMerge className="h-4 w-4" />覆盖迭代
+            </Button>
+          )}
+          {resource.can_manage && (
             <Button variant="outline" size="sm" aria-label="智能标注" className="h-8 gap-1.5 border-border/70 px-2.5 text-muted-foreground shadow-none hover:text-foreground" onClick={() => setSmartTaggingOpen(true)}>
               <Sparkles className="h-4 w-4" /><span className="hidden sm:inline">智能标注</span>
             </Button>
@@ -667,6 +676,16 @@ export function ResourceDetailPage() {
 
       <ResourceEditDialog open={editOpen} onOpenChange={(open) => closeAndRefresh(open, setEditOpen)} resource={resource} tagSuggestions={tags} subjectSuggestions={resource.subject ? [resource.subject] : []} />
       <ResourceNewVersionDialog open={newVersionOpen} onOpenChange={(open) => closeAndRefresh(open, setNewVersionOpen)} resource={resource} />
+      <ResourceMergeDialog
+        open={mergeOpen}
+        onOpenChange={(open) => closeAndRefresh(open, setMergeOpen)}
+        target={resource}
+        onSuccess={() => {
+          selectVersion("latest");
+          void queryClient.invalidateQueries({ queryKey: ["resource-detail", resourceKey] });
+          void queryClient.invalidateQueries({ queryKey: ["resources"] });
+        }}
+      />
       <ResourceDownloadDialog open={downloadCtx != null} onOpenChange={(open) => { if (!open) setDownloadCtx(null); }} resource={downloadCtx?.resource ?? null} version={downloadCtx?.version ?? null} />
       <ResourcePreviewDialog open={previewResource != null} onOpenChange={(open) => { if (!open) setPreviewResource(null); }} resource={previewResource} />
       <SmartTaggingDialog open={smartTaggingOpen} onOpenChange={setSmartTaggingOpen} targetId={resource.id} versionId={version.id} currentTags={tags} onApplied={() => void queryClient.invalidateQueries({ queryKey: ["resource-detail", resourceKey] })} />

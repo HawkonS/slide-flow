@@ -54,6 +54,27 @@ export interface ResourceVersion {
   original_preview_url: string | null;
 }
 
+export interface ResourceMergeRequest {
+  source_resource_id: number;
+  confirm_source_deletion: boolean;
+}
+
+export interface ResourceMergeResponse {
+  resource: Resource;
+  merge: {
+    source_resource_id: number;
+    source_name: string;
+    source_version_count: number;
+    target_version_count_before: number;
+    target_version_count_after: number;
+    new_current_version: number;
+    new_next_version_no: number;
+    show_pages_moved: number;
+    shares_moved: number;
+    pins_moved: number;
+  };
+}
+
 export interface Resource {
   id: number;
   /** 不可枚举的详情页地址 key */

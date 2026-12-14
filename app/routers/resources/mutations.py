@@ -21,6 +21,7 @@ from app.routers.dependencies import (
 from app.schemas.resources import (
     MetadataPayload,
     ResourceDeleteOptions, ResourceDeletePreviewPayload, ResourceBatchDeletePayload,
+    ResourceMergePayload,
 )
 from app.services.common import (
     DEFAULT_RESOURCE_SUBJECT,
@@ -67,6 +68,7 @@ from app.services.resources import (
 )
 from app.services.tagging import set_entity_tags
 from app.services.resource_deletion import delete_resources, preview_resource_deletion
+from app.services.resource_merge import merge_resource_series
 from fastapi import APIRouter
 from fastapi import Body
 from fastapi import Depends
@@ -668,6 +670,30 @@ def resource_delete_preview(
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, Any]:
     return preview_resource_deletion(db, payload.resource_ids, payload.scope, user)
+
+
+@router.post("/api/resources/{resource_id}/merge")
+def merge_resource(
+    resource_id: int,
+    payload: ResourceMergePayload,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, Any]:
+    """把一个素材的整条版本序列并入当前素材，并移除来源素材。"""
+    if not payload.confirm_source_deletion:
+        raise HTTPException(409, "合并会删除来源素材，请先确认")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        result = merge_resource_series(db, resource_id, payload.source_resource_id, user)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {
+        "resource": _serialize_resource(db, _resource_row(db, resource_id), user),
+        "merge": result,
+    }
 
 
 @router.delete("/api/resources/batch")

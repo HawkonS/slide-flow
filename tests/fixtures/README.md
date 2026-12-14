@@ -4,8 +4,8 @@
 updated on 2026-11-15 from `app.main.app`. The capture imported the application
 but did not enter its startup/lifespan or initialize the live database.
 
-The baseline contains 240 registered routes (238 HTTP, one WebSocket and one
-static mount) and 194 OpenAPI paths. It includes the reviewed setup,
+The baseline contains 241 registered routes (239 HTTP, one WebSocket and one
+static mount) and 195 OpenAPI paths. It includes the reviewed setup,
 password-reset, paginated user management, bounded user search, managed user
 avatar, resource-share, renderer-font-task, renderer batch-source and bounded log-tail contracts,
 plus persistent system-upgrade status.
@@ -64,3 +64,9 @@ The show-merge review adds POST `/api/shows/{show_id}/merge` and the
 into a new target version, then deletes the source series and its share links.
 The target keeps its own name, owner, permissions and tags. No existing route
 or model changed.
+
+The resource-merge review adds POST `/api/resources/{resource_id}/merge` and the
+`ResourceMergePayload` model. It moves every source version, including archived
+ones, into the target resource, remaps show pages and show remarks, transfers
+share links and pins, then removes the source resource. The target keeps its own
+name, permissions and tags. No existing route or model changed.

@@ -7143,6 +7143,58 @@
         }
       }
     },
+    "/api/resources/{resource_id}/merge": {
+      "post": {
+        "summary": "Merge Resource",
+        "description": "把一个素材的整条版本序列并入当前素材，并移除来源素材。",
+        "operationId": "merge_resource_api_resources__resource_id__merge_post",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Resource Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceMergePayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Merge Resource Api Resources  Resource Id  Merge Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resources/{resource_id}/common-remark": {
       "post": {
         "summary": "Update Common Remark",
@@ -12782,6 +12834,27 @@
           "resource_ids"
         ],
         "title": "ResourceDeletePreviewPayload"
+      },
+      "ResourceMergePayload": {
+        "properties": {
+          "source_resource_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Resource Id"
+          },
+          "confirm_source_deletion": {
+            "type": "boolean",
+            "title": "Confirm Source Deletion",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_resource_id"
+        ],
+        "title": "ResourceMergePayload",
+        "description": "把一个素材的整条版本序列并入另一个素材。"
       },
       "ShareLinkPayload": {
         "properties": {

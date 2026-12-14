@@ -86,6 +86,10 @@ export interface ResourcePickerProps {
   sortable?: boolean;
   /** 已选清单只用缩略图网格展示（版本迭代的组织页面场景） */
   selectedThumbnails?: boolean;
+  /** 单选模式：选择新项时替换旧项，并隐藏批量选择入口。 */
+  singleSelect?: boolean;
+  /** 首次进入时若尚未设置权限筛选，默认切到指定值（如 managed）。 */
+  defaultPermission?: "managed";
   viewMode?: "card" | "list";
   onViewModeChange?: (value: "card" | "list") => void;
 }
@@ -115,6 +119,8 @@ export function ResourcePicker({
   showDensitySwitch = true,
   sortable = true,
   selectedThumbnails = false,
+  singleSelect = false,
+  defaultPermission,
   viewMode: controlledViewMode,
   onViewModeChange,
 }: ResourcePickerProps) {
@@ -123,6 +129,12 @@ export function ResourcePicker({
     permission, setPermission, remarkCommon, setRemarkCommon, remarkPersonal, setRemarkPersonal,
     tags, setTags, tagsMode, setTagsMode, sort, setSort } = filters;
   const searchInput = useSearchInput(search, setSearch);
+  const defaultPermissionApplied = React.useRef(false);
+  React.useEffect(() => {
+    if (!defaultPermission || defaultPermissionApplied.current) return;
+    defaultPermissionApplied.current = true;
+    if (permission === "all") setPermission(defaultPermission);
+  }, [defaultPermission, permission, setPermission]);
   const [debouncedSearch, setDebouncedSearch] = React.useState(search);
   const [density, setDensity] = React.useState<"compact" | "standard">("standard");
   const [internalViewMode, setInternalViewMode] = React.useState<"card" | "list">("card");
@@ -225,8 +237,11 @@ export function ResourcePicker({
 
   // ── 单项切换 ──
   const toggle = (id: number) => {
-    if (valueSet.has(id)) onChange(value.filter((x) => x !== id));
-    else onChange([...value, id]);
+    if (valueSet.has(id)) {
+      onChange([]);
+    } else {
+      onChange(singleSelect ? [id] : [...value, id]);
+    }
   };
 
   // ── 本页全选/取消 ──
@@ -511,25 +526,29 @@ export function ResourcePicker({
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              className="inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs transition hover:bg-muted"
-              onClick={togglePageAll}
-              title={pageAllSelected ? "取消本页全选" : "本页全选"}
-            >
-              {pageAllSelected ? <CheckSquare className="h-3.5 w-3.5 text-primary" /> : pageSomeSelected ? <CheckSquare className="h-3.5 w-3.5 text-muted-foreground" /> : <Square className="h-3.5 w-3.5 text-muted-foreground" />}
-              <span>本页</span>
-            </button>
-            <button
-              type="button"
-              className="inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs transition hover:bg-muted disabled:opacity-50"
-              onClick={selectAll}
-              disabled={selectingAll || total === 0}
-              title={`选择全部匹配素材，共 ${total} 项`}
-            >
-              {selectingAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <ChevronsRight className="h-3 w-3" />}
-              <span>全部</span>
-            </button>
+            {!singleSelect && (
+              <>
+                <button
+                  type="button"
+                  className="inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs transition hover:bg-muted"
+                  onClick={togglePageAll}
+                  title={pageAllSelected ? "取消本页全选" : "本页全选"}
+                >
+                  {pageAllSelected ? <CheckSquare className="h-3.5 w-3.5 text-primary" /> : pageSomeSelected ? <CheckSquare className="h-3.5 w-3.5 text-muted-foreground" /> : <Square className="h-3.5 w-3.5 text-muted-foreground" />}
+                  <span>本页</span>
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs transition hover:bg-muted disabled:opacity-50"
+                  onClick={selectAll}
+                  disabled={selectingAll || total === 0}
+                  title={`选择全部匹配素材，共 ${total} 项`}
+                >
+                  {selectingAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <ChevronsRight className="h-3 w-3" />}
+                  <span>全部</span>
+                </button>
+              </>
+            )}
             {value.length > 0 && (
               <button
                 type="button"

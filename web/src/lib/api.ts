@@ -434,6 +434,17 @@ export async function fetchResourceDiff(
   return api<import("./types").ResourceDiff>(`/api/shows/${showId}/resource-diff/${resourceId}`);
 }
 
+// 把一个素材的全部版本合并到另一个素材，来源素材会被删除
+export async function mergeResource(
+  resourceId: number,
+  payload: import("./types").ResourceMergeRequest,
+): Promise<import("./types").ResourceMergeResponse> {
+  return api<import("./types").ResourceMergeResponse>(`/api/resources/${resourceId}/merge`, {
+    method: "POST",
+    json: payload,
+  });
+}
+
 // 迭代式升级
 export async function iterateUpgradeShow(
   showId: number,

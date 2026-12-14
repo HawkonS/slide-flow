@@ -1220,6 +1220,14 @@
     ]
   },
   {
+    "path": "/api/resources/{resource_id}/merge",
+    "name": "merge_resource",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/resources/batch",
     "name": "batch_delete_resources",
     "kind": "http",

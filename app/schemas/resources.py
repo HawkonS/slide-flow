@@ -21,6 +21,13 @@ class ResourceBatchDeletePayload(ResourceDeletePreviewPayload, ResourceDeleteOpt
     pass
 
 
+class ResourceMergePayload(ApiPayload):
+    """把一个素材的整条版本序列并入另一个素材。"""
+
+    source_resource_id: Annotated[int, Field(gt=0, strict=True)]
+    confirm_source_deletion: bool = False
+
+
 class MissingResourceCleanupPayload(ApiPayload):
     preview: bool = True
     confirmation_token: str | None = Field(default=None, max_length=200)
