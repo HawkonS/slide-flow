@@ -8,8 +8,56 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.core.permissions import can_view_resource, can_view_show
+from app.core.permissions import can_view_resource, can_view_show, is_system_admin
 from app.services.shows import _show_row
+
+
+def _download_task_snapshot(task: sqlite3.Row) -> dict[str, Any]:
+    """Return only the state needed to render a download task.
+
+    Task parameters and result paths stay on the server.  Some lightweight
+    test databases predate optional task columns, hence the key checks.
+    """
+    keys = set(task.keys())
+    status = str(task["status"])
+    message = str(task["message"] or "") if "message" in keys else ""
+    progress = int(task["progress"] or 0)
+    snapshot: dict[str, Any] = {
+        "status": status,
+        "progress": progress,
+        "message": message,
+    }
+    if status == "failed":
+        error = str(task["error_message"] or "") if "error_message" in keys else ""
+        snapshot["error"] = error or "下载任务处理失败"
+    if status == "completed":
+        try:
+            result = json.loads(task["result_data"] or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+        snapshot["file_name"] = str(result.get("file_name") or "")
+        try:
+            snapshot["file_size"] = max(0, int(result.get("file_size") or 0))
+        except (TypeError, ValueError):
+            snapshot["file_size"] = 0
+        snapshot["watermark_applied"] = bool(result.get("watermark_applied", False))
+    return snapshot
+
+
+def _get_download_task(
+    db: sqlite3.Connection, task_id: int, user: sqlite3.Row,
+) -> sqlite3.Row:
+    """Load a download task using the same owner/admin boundary as its file."""
+    row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "任务不存在")
+    if int(row["owner_id"]) != int(user["id"]) and not is_system_admin(user):
+        raise HTTPException(403, "无权访问此任务")
+    if row["task_type"] != "download":
+        raise HTTPException(400, "任务类型不匹配")
+    return row
 
 
 def _download_task_params(task: sqlite3.Row) -> dict[str, Any]:

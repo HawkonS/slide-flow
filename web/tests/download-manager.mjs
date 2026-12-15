@@ -11,8 +11,10 @@ const js = ts.transpileModule(source.replaceAll('import.meta.env', '({})'), {
 }).outputText;
 
 function harness() {
-  const sockets = [], downloads = [], notices = [], timers = new Map(), storage = new Map();
+  const sockets = [], downloads = [], statusCalls = [], notices = [], timers = new Map(), storage = new Map();
   let nextTimer = 0;
+  let statusResolver = async () => ({ status: 'pending', progress: 0, message: '' });
+  let downloadImpl = async () => {};
   class FakeSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -31,7 +33,11 @@ function harness() {
     window: {
       location: { host: 'slides.example', protocol: 'https:' },
       sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-      setTimeout: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },
+      setTimeout: (callback, delay) => {
+        const id = ++nextTimer;
+        timers.set(id, { callback, delay });
+        return id;
+      },
       clearTimeout: id => timers.delete(id),
     },
     require: name => {
@@ -39,19 +45,49 @@ function harness() {
       if (name === 'sonner') return { toast: Object.fromEntries(['success', 'error', 'warning'].map(
         type => [type, (message, options) => notices.push({ type, message, options })],
       )) };
-      if (name === '@/lib/api') return { downloadFile: async (...args) => { downloads.push(args); } };
+      if (name === '@/lib/api') return {
+        downloadFile: async (...args) => {
+          downloads.push(args);
+          return downloadImpl(...args);
+        },
+        fetchDownloadTaskStatus: async taskId => {
+          statusCalls.push(taskId);
+          return statusResolver(taskId);
+        },
+      };
       throw new Error(`Unexpected dependency: ${name}`);
     },
   });
-  return { store: exports.useDownloadManager, sockets, downloads, notices, timers, storage };
+  return {
+    store: exports.useDownloadManager, sockets, downloads, statusCalls, notices, timers, storage,
+    setStatusResolver: resolver => { statusResolver = resolver; },
+    setDownloadImpl: impl => { downloadImpl = impl; },
+  };
+}
+
+const tick = async (count = 6) => {
+  for (let i = 0; i < count; i += 1) await Promise.resolve();
+};
+
+function timersAt(harness, delay) {
+  return [...harness.timers].filter(([, timer]) => timer.delay === delay);
+}
+
+async function runTimersAt(harness, delay) {
+  for (const [id, timer] of timersAt(harness, delay)) {
+    harness.timers.delete(id);
+    timer.callback();
+  }
+  await tick();
 }
 
 const completed = (task_id, extra = {}) => ({
   type: 'download_completed', task_id, file_name: 'slides.pptx', file_size: 100, ...extra,
 });
 
-test('account switch clears old tasks and ignores late socket callbacks', () => {
-  const { store, sockets, downloads, timers } = harness();
+test('account switch clears old tasks and ignores late socket callbacks', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
   store.getState().connect('alice:1:session-a');
   const old = sockets[0]; old.open();
   store.getState().addTask(1, 'Alice deck', 'a');
@@ -62,17 +98,20 @@ test('account switch clears old tasks and ignores late socket callbacks', () => 
   old.message(completed(1));
   old.finishClose();
   old.open();
+  await tick();
   assert.equal(downloads.length, 0);
-  assert.equal(timers.size, 0);
+  assert.equal(timersAt(h, 3000).length, 0);
   assert.equal(store.getState().wsConnected, true);
   assert.equal(store.getState().tasks.size, 1);
   current.message(completed(2));
+  await tick();
   assert.equal(downloads.length, 1);
   assert.equal(store.getState().tasks.get(2).status, 'completed');
 });
 
-test('temporary disconnection keeps tasks and cursor; logout clears tasks', () => {
-  const { store, sockets, downloads, timers } = harness();
+test('temporary disconnection keeps tasks and cursor; logout clears tasks', async () => {
+  const h = harness();
+  const { store, sockets, downloads, timers } = h;
   store.getState().connect('alice:1:session-a');
   sockets[0].open();
   store.getState().addTask(1, 'Deck', 'a');
@@ -85,28 +124,33 @@ test('temporary disconnection keeps tasks and cursor; logout clears tasks', () =
   assert.equal(store.getState().tasks.size, 1);
   sockets[1].message(completed(1, { event_id: 8 }));
   sockets[1].message(completed(1, { event_id: 8 }));
+  await tick();
   assert.equal(downloads.length, 1);
   store.getState().disconnect();
   sockets[1].message(completed(2, { event_id: 9 }));
   sockets[1].finishClose();
+  await tick();
   assert.equal(store.getState().tasks.size, 0);
   assert.equal(store.getState().wsConnected, false);
   assert.equal(timers.size, 0);
   assert.equal(downloads.length, 1);
 });
 
-test('new login of the same account gets its own cursor and task state', () => {
-  const { store, sockets, notices, downloads } = harness();
+test('new login of the same account gets its own cursor and task state', async () => {
+  const h = harness();
+  const { store, sockets, notices, downloads } = h;
   store.getState().connect('alice:1:session-a');
   sockets[0].open();
   store.getState().addTask(1, 'Deck', 'a');
   sockets[0].message(completed(1, { event_id: 5 }));
+  await tick();
   const oldAction = notices.find(notice => notice.type === 'success').options.action;
   store.getState().connect('alice:1:session-b');
   sockets[1].open();
   assert.equal(store.getState().tasks.size, 0);
   assert.equal(new URL(sockets[1].url).search, '');
   oldAction.onClick();
+  await tick();
   assert.equal(downloads.length, 1);
 });
 
@@ -114,6 +158,8 @@ test('malformed events are ignored and clean exports do not warn about watermark
   const { store, sockets, notices } = harness();
   store.getState().connect('alice:1:session-a');
   sockets[0].open();
+  store.getState().addTask(1, 'Deck', 'a', { watermarkRequested: false });
+  store.getState().addTask(2, 'Deck', 'b', { watermarkRequested: true });
   sockets[0].message(null);
   sockets[0].message(17);
   sockets[0].onmessage({ data: '{' });
@@ -123,20 +169,133 @@ test('malformed events are ignored and clean exports do not warn about watermark
   assert.equal(notices.filter(notice => notice.type === 'warning').length, 1);
 });
 
-test('network reconnect resumes the event cursor without losing pending tasks', () => {
-  const { store, sockets, timers } = harness();
+test('network reconnect resumes the event cursor without losing pending tasks', async () => {
+  const h = harness();
+  const { store, sockets } = h;
   store.getState().connect('alice:1:session-a');
   sockets[0].open();
   store.getState().addTask(1, 'Deck', 'a');
   sockets[0].message({ type: 'event_cursor', event_id: 11 });
   sockets[0].finishClose();
-  assert.equal(timers.size, 1);
-  const [timerId, reconnect] = timers.entries().next().value;
-  timers.delete(timerId); reconnect();
+  const reconnect = timersAt(h, 3000);
+  assert.equal(reconnect.length, 1);
+  const [timerId, timer] = reconnect[0];
+  h.timers.delete(timerId); timer.callback();
   sockets[1].open();
+  await tick();
   assert.match(sockets[1].url, /after=11$/);
   assert.equal(store.getState().tasks.get(1).status, 'pending');
   sockets[0].finishClose();
-  assert.equal(timers.size, 0);
+  assert.equal(timersAt(h, 3000).length, 0);
   assert.equal(store.getState().wsConnected, true);
+});
+
+test('a completion that arrives before its create response is applied once', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  sockets[0].message(completed(9, { file_name: 'early.pptx' }));
+  await tick();
+  assert.equal(downloads.length, 0, 'an unknown task must not auto-download before this tab owns it');
+  store.getState().addTask(9, 'Deck', 'a', { showId: 1, format: 'pptx' });
+  await tick();
+  sockets[0].message(completed(9, { file_name: 'early.pptx' }));
+  await tick();
+  assert.equal(store.getState().tasks.get(9).status, 'completed');
+  assert.equal(store.getState().tasks.get(9).fileName, 'early.pptx');
+  assert.equal(downloads.length, 1);
+});
+
+test('a missed socket completion is recovered by polling and cannot download twice', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(3, 'Deck', 'a');
+  h.setStatusResolver(async () => ({
+    status: 'completed', progress: 100, message: '', file_name: 'polled.pdf', file_size: 20,
+    watermark_applied: false,
+  }));
+  await runTimersAt(h, 2500);
+  await tick();
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(store.getState().tasks.get(3).status, 'completed');
+  assert.equal(downloads.length, 1);
+  sockets[0].message(completed(3, { file_name: 'polled.pdf' }));
+  await tick();
+  assert.equal(downloads.length, 1);
+});
+
+test('late progress cannot downgrade a terminal snapshot', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(4, 'Deck', 'a');
+  h.setStatusResolver(async () => ({ status: 'completed', progress: 100, message: '', file_name: 'a.pdf' }));
+  await runTimersAt(h, 2500);
+  sockets[0].message({ type: 'download_progress', task_id: 4, status: 'processing', progress: 50, message: 'late' });
+  await tick();
+  assert.equal(store.getState().tasks.get(4).status, 'completed');
+  assert.equal(downloads.length, 1);
+});
+
+test('a failed status lookup warns without inventing a generation failure and recovers', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(8, 'Deck', 'a');
+  // A mixed-version deployment can briefly answer 404 before its workers load
+  // the new snapshot route. That says nothing about the already-created task.
+  h.setStatusResolver(async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); });
+  await runTimersAt(h, 2500);
+  assert.equal(store.getState().tasks.get(8).status, 'pending');
+  assert.match(store.getState().tasks.get(8).statusWarning, /无法核对生成进度/);
+  assert.equal(downloads.length, 0);
+  h.setStatusResolver(async () => ({ status: 'completed', progress: 100, message: '', file_name: 'finished.pdf' }));
+  await runTimersAt(h, 2500);
+  assert.equal(store.getState().tasks.get(8).status, 'completed');
+  assert.equal(store.getState().tasks.get(8).statusWarning, undefined);
+  assert.equal(downloads.length, 1);
+  assert.equal(timersAt(h, 2500).length, 0);
+});
+
+test('a file transfer is single-flight, retry does not create work, and failure can be retried', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  let finishDownload;
+  h.setDownloadImpl(() => new Promise(resolve => { finishDownload = resolve; }));
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(5, 'Deck', 'a');
+  sockets[0].message(completed(5, { file_name: 'a.pdf' }));
+  await tick();
+  assert.equal(downloads.length, 1);
+  assert.equal(store.getState().tasks.get(5).fileState, 'downloading');
+  const retry = store.getState().downloadTaskFile(5);
+  assert.equal(downloads.length, 1);
+  finishDownload();
+  await retry;
+  assert.equal(store.getState().tasks.get(5).fileState, 'started');
+  h.setDownloadImpl(() => Promise.reject(new Error('blocked')));
+  await assert.rejects(() => store.getState().downloadTaskFile(5), /blocked/);
+  assert.equal(store.getState().tasks.get(5).fileState, 'error');
+  assert.equal(downloads.length, 2);
+  assert.equal(store.getState().tasks.get(5).status, 'completed');
+});
+
+test('a completed snapshot returned by create starts one transfer immediately', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(6, 'Deck', 'a', {
+    task: { status: 'completed', progress: 100, message: '', file_name: 'reused.pdf', file_size: 1 },
+  });
+  await tick();
+  assert.equal(store.getState().tasks.get(6).status, 'completed');
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0][0], '/api/downloads/6/file');
 });

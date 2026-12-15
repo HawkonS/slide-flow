@@ -20,7 +20,15 @@ def _generate_track_code(db: sqlite3.Connection) -> str:
     raise RuntimeError("无法生成唯一追踪码")
 
 
-def _record_download(db: sqlite3.Connection, user: sqlite3.Row, request: Request, show_id: int, download_type: str) -> str:
+def _record_download(
+    db: sqlite3.Connection,
+    user: sqlite3.Row,
+    request: Request,
+    show_id: int,
+    download_type: str,
+    *,
+    commit: bool = True,
+) -> str:
     """记录下载并返回追踪码"""
     track_code = _generate_track_code(db)
     client_ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (request.client.host if request.client else "")
@@ -28,7 +36,8 @@ def _record_download(db: sqlite3.Connection, user: sqlite3.Row, request: Request
         "INSERT INTO download_records (track_code, user_id, show_id, download_type, client_ip, downloaded_at) VALUES (?, ?, ?, ?, ?, ?)",
         (track_code, user["id"], show_id, download_type, client_ip, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     )
-    db.commit()
+    if commit:
+        db.commit()
     return track_code
 
 

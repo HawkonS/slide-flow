@@ -9923,6 +9923,48 @@
         }
       }
     },
+    "/api/downloads/{task_id}/status": {
+      "get": {
+        "summary": "Get Download Status",
+        "description": "Return a small, authorized snapshot used to reconcile missed events.",
+        "operationId": "get_download_status_api_downloads__task_id__status_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Download Status Api Downloads  Task Id  Status Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/downloads/{task_id}/file": {
       "get": {
         "summary": "Get Download File",

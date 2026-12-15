@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -72,7 +73,9 @@ class DownloadPermissionTests(unittest.TestCase):
                 version_no INTEGER, sort_order INTEGER, is_hidden INTEGER);
             INSERT INTO show_resources VALUES (10, 20, 1, 0, 0), (10, 21, 1, 1, 1);
             CREATE TABLE tasks (id INTEGER PRIMARY KEY, owner_id INTEGER, task_type TEXT,
-                status TEXT, params TEXT, result_data TEXT, progress INTEGER, total INTEGER);
+                status TEXT, params TEXT, result_data TEXT, progress INTEGER, total INTEGER,
+                message TEXT, error_message TEXT, created_at TEXT, updated_at TEXT,
+                completed_at TEXT, archived_at TEXT);
             CREATE TABLE download_records (track_code TEXT, user_id INTEGER, show_id INTEGER,
                 download_type TEXT, client_ip TEXT, downloaded_at TEXT);
             CREATE TABLE fonts (family_name TEXT, aliases TEXT, file_path TEXT);
@@ -312,6 +315,124 @@ class DownloadPermissionTests(unittest.TestCase):
         self.assertEqual(params['session_version'], 7)
         self.assertTrue(params['embed_fonts'])
         self.assertEqual(params['user_watermark'], 'Requested watermark')
+
+    def test_clean_creation_reuses_the_same_pending_request(self):
+        self.authenticate(2)
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            first = self.client.post('/api/downloads/create', json={'show_id': 10, 'download_type': 'pptx'})
+            second = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx', 'embed_fonts': False, 'with_fonts': False,
+            })
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertFalse(first.json()['reused'])
+        self.assertTrue(second.json()['reused'])
+        self.assertEqual(first.json()['task_id'], second.json()['task_id'])
+        self.assertEqual(second.json()['task']['status'], 'pending')
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM tasks WHERE task_type = 'download'"
+        ).fetchone()[0], 1)
+
+    def test_clean_reuse_is_limited_to_owner_format_content_and_time(self):
+        self.authenticate(2)
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            original = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx',
+            }).json()['task_id']
+            output = self.output / f'task_{original}.pptx'
+            output.write_bytes(b'completed export')
+            result = {
+                'file_path': str(output), 'file_name': 'Export.pptx', 'file_size': len(b'completed export'),
+                'resource_refs': [[20, 1]], 'watermark_applied': False,
+            }
+            self.db.execute(
+                """UPDATE tasks SET status = 'completed', progress = 100, result_data = ?,
+                   completed_at = ? WHERE id = ?""",
+                (json.dumps(result), datetime.now().strftime('%Y-%m-%dT%H:%M:%S'), original),
+            )
+            self.db.commit()
+            recent = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx',
+            })
+            self.assertTrue(recent.json()['reused'])
+            self.assertEqual(recent.json()['task_id'], original)
+            self.assertEqual(recent.json()['task']['status'], 'completed')
+
+            watermarked = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx', 'watermark': 'Trace me',
+            })
+            self.assertFalse(watermarked.json()['reused'])
+            self.assertNotEqual(watermarked.json()['task_id'], original)
+            image = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx_images',
+            })
+            self.assertFalse(image.json()['reused'])
+
+            old = (datetime.now() - timedelta(seconds=30)).strftime('%Y-%m-%dT%H:%M:%S')
+            self.db.execute("UPDATE tasks SET completed_at = ? WHERE id = ?", (old, original))
+            self.db.commit()
+            fresh = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pptx',
+            })
+            self.assertFalse(fresh.json()['reused'])
+            self.assertNotEqual(fresh.json()['task_id'], original)
+
+    def test_clean_reuse_never_crosses_users_or_failed_tasks(self):
+        self.authenticate(2)
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            own = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            }).json()['task_id']
+            self.authenticate(1)
+            other = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            }).json()['task_id']
+            self.assertNotEqual(own, other)
+        self.authenticate(2)
+        self.db.execute("UPDATE tasks SET status = 'failed', error_message = 'failed' WHERE id = ?", (own,))
+        self.db.commit()
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            retry = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            })
+        self.assertFalse(retry.json()['reused'])
+        self.assertNotEqual(retry.json()['task_id'], own)
+
+    def test_clean_reuse_does_not_cross_a_content_revision(self):
+        self.authenticate(2)
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            original = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            }).json()['task_id']
+            output = self.output / f'task_{original}.pdf'
+            output.write_bytes(b'old export')
+            self.db.execute(
+                """UPDATE tasks SET status = 'completed', progress = 100, result_data = ?,
+                   completed_at = ? WHERE id = ?""",
+                (json.dumps({'file_path': str(output), 'file_name': 'old.pdf', 'file_size': 9}),
+                 datetime.now().strftime('%Y-%m-%dT%H:%M:%S'), original),
+            )
+            self.db.execute("UPDATE shows SET name = 'Export renamed' WHERE id = 10")
+            self.db.commit()
+            response = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            })
+        self.assertFalse(response.json()['reused'])
+        self.assertNotEqual(response.json()['task_id'], original)
+
+    def test_download_status_is_path_free_and_uses_file_permissions(self):
+        self.authenticate(2)
+        with patch.object(download_tasks, 'execute_download_task', new_callable=AsyncMock):
+            task_id = self.client.post('/api/downloads/create', json={
+                'show_id': 10, 'download_type': 'pdf',
+            }).json()['task_id']
+        response = self.client.get(f'/api/downloads/{task_id}/status')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['task'], {'status': 'pending', 'progress': 0, 'message': ''})
+        self.authenticate(3)
+        self.assertEqual(self.client.get(f'/api/downloads/{task_id}/status').status_code, 403)
+        self.authenticate(4)
+        self.assertEqual(self.client.get(f'/api/downloads/{task_id}/status').status_code, 200)
 
     def oss_materializer(self):
         sources = {}

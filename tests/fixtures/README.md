@@ -90,3 +90,8 @@ The title-sync rename review adds POST
 slide has none. The commit endpoint reuses the existing `MetadataPayload` and
 the resource-import session/preview stream without changing any existing route
 or model.
+
+The reliable-download review adds GET `/api/downloads/{task_id}/status`, an
+authenticated, path-free snapshot that reconciles missed task events. It uses
+the file endpoint's owner/admin and live-session checks; no existing route or
+model changed.

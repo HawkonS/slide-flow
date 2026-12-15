@@ -1676,6 +1676,14 @@
     ]
   },
   {
+    "path": "/api/downloads/{task_id}/status",
+    "name": "get_download_status",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
     "path": "/api/downloads/{task_id}/file",
     "name": "get_download_file",
     "kind": "http",

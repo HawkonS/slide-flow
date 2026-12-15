@@ -331,6 +331,22 @@ export async function downloadFile(path: string, fileName?: string): Promise<voi
   a.remove();
 }
 
+export interface DownloadTaskSnapshotPayload {
+  status: "pending" | "processing" | "completed" | "failed";
+  progress: number;
+  message: string;
+  file_name?: string;
+  file_size?: number;
+  error?: string;
+  watermark_applied?: boolean;
+}
+
+/** Authorized, path-free task state used to recover missed WebSocket events. */
+export async function fetchDownloadTaskStatus(taskId: number): Promise<DownloadTaskSnapshotPayload> {
+  const response = await api<{ task: DownloadTaskSnapshotPayload }>(`/api/downloads/${taskId}/status`);
+  return response.task;
+}
+
 /** multipart/form-data 上传 */
 export async function apiUpload<T = unknown>(
   path: string,
