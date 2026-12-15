@@ -401,15 +401,6 @@ export function ResourcesPage() {
             <>
               <Button
                 size="sm"
-                aria-label="导入素材"
-                onClick={() => navigate("/resources/import")}
-                className="h-8 gap-1.5 px-2.5 text-sm sm:px-3"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span className="hidden min-[360px]:inline">导入素材</span>
-              </Button>
-              <Button
-                size="sm"
                 variant="outline"
                 aria-label="查重"
                 onClick={() => navigate("/resources/duplicates")}
@@ -417,6 +408,15 @@ export function ResourcesPage() {
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span className="hidden min-[360px]:inline">查重</span>
+              </Button>
+              <Button
+                size="sm"
+                aria-label="导入素材"
+                onClick={() => navigate("/resources/import")}
+                className="h-8 gap-1.5 px-2.5 text-sm sm:px-3"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span className="hidden min-[360px]:inline">导入素材</span>
               </Button>
             </>
           ) : null

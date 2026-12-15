@@ -87,10 +87,10 @@ export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelet
       onClick={() => onOpen?.(show)}
       onKeyDown={handleKeyDown}
       className={cn(
-        "group relative flex cursor-pointer flex-col overflow-hidden border bg-card text-card-foreground shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group relative flex min-w-0 cursor-pointer flex-col overflow-hidden border bg-card text-card-foreground shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         size === "template"
           ? "rounded-xl ring-1 ring-transparent duration-200 hover:-translate-y-1 hover:shadow-lg hover:ring-primary/20"
-          : "rounded-lg hover:-translate-y-0.5 hover:shadow-md",
+          : "rounded-lg hover:border-foreground/20 hover:shadow-md",
       )}
     >
       <div className="relative aspect-[16/9] w-full overflow-hidden bg-muted">
@@ -109,7 +109,11 @@ export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelet
             src={firstPreview}
             alt={show.name}
             loading="lazy"
-            className="absolute inset-0 h-full w-full object-cover"
+            decoding="async"
+            draggable={false}
+            className={size === "template"
+              ? "absolute inset-0 h-full w-full object-cover"
+              : "block h-full w-full object-contain"}
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center text-muted-foreground">
@@ -203,8 +207,19 @@ export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelet
         </div>
       </div>
 
-      <div className={cn("px-3 py-2.5", size === "template" && "flex min-h-12 items-center gap-2")}>
-        <h3 className="line-clamp-1 text-[13px] font-medium">{show.name}</h3>
+      <div
+        className={cn(
+          size === "template"
+            ? "flex min-h-12 items-center gap-2 px-3 py-2.5"
+            : "flex min-h-[48px] shrink-0 items-center overflow-hidden border-t bg-[hsl(var(--surface-subtle))] px-3 py-2.5",
+        )}
+      >
+        <h3
+          className={cn("line-clamp-1 text-[13px] font-medium", size !== "template" && "text-foreground")}
+          title={show.name}
+        >
+          {show.name}
+        </h3>
       </div>
     </article>
   );
