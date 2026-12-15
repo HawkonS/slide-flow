@@ -1420,6 +1420,14 @@
     ]
   },
   {
+    "path": "/api/shows/standard-order",
+    "name": "get_standard_show_order_api",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
     "path": "/api/shows",
     "name": "create_show",
     "kind": "http",
@@ -1449,6 +1457,14 @@
     "kind": "http",
     "methods": [
       "PATCH"
+    ]
+  },
+  {
+    "path": "/api/admin/shows/standard-order",
+    "name": "update_standard_show_order",
+    "kind": "http",
+    "methods": [
+      "PUT"
     ]
   },
   {

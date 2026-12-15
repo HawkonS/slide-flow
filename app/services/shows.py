@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 from app.core.permissions import can_manage_show
 from app.core.permissions import can_view_resource
+from app.db import now_iso
 from app.services.common import (
     _json_loads,
     _row_to_dict,
@@ -17,6 +20,70 @@ from app.services.tagging import entity_tag_names, tag_relation_join, table_has_
 from fastapi import HTTPException
 from typing import Any
 import sqlite3
+
+
+STANDARD_SHOW_ORDER_KEY = "standard_show_order"
+
+
+def get_standard_show_order(db: sqlite3.Connection) -> dict[str, Any]:
+    """Read the saved manual order for standard-show tag groups and shows."""
+    empty: dict[str, Any] = {"category": "", "groups": []}
+    row = db.execute(
+        "SELECT value FROM runtime_state WHERE key = ?",
+        (STANDARD_SHOW_ORDER_KEY,),
+    ).fetchone()
+    if not row:
+        return empty
+    try:
+        data = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    groups: list[dict[str, Any]] = []
+    for group in data.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        label = str(group.get("label") or "").strip()
+        if not label:
+            continue
+        show_ids: list[int] = []
+        seen: set[int] = set()
+        raw_ids = group.get("show_ids")
+        if isinstance(raw_ids, list):
+            for raw in raw_ids:
+                if isinstance(raw, bool):
+                    continue
+                try:
+                    show_id = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if show_id > 0 and show_id not in seen:
+                    show_ids.append(show_id)
+                    seen.add(show_id)
+        groups.append({"label": label, "show_ids": show_ids})
+    return {
+        "category": str(data.get("category") or "").strip(),
+        "groups": groups,
+    }
+
+
+def set_standard_show_order(
+    db: sqlite3.Connection,
+    category: str,
+    groups: list[dict[str, Any]],
+) -> None:
+    """Persist the manual order (without committing the transaction)."""
+    payload = {"category": category, "groups": groups}
+    db.execute(
+        "INSERT INTO runtime_state (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (
+            STANDARD_SHOW_ORDER_KEY,
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            now_iso(),
+        ),
+    )
 
 
 def _is_show_pinned(db: sqlite3.Connection, show_id: int, user_id: int) -> bool:

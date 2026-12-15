@@ -68,10 +68,10 @@ def iterate_show(
     ts = now_iso()
     db.execute(
         """
-        INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope, management_scope, is_standard, series_id, version_no, change_note, updated_by, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope, management_scope, is_standard, standard_sort_order, series_id, version_no, change_note, updated_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (new_name, user["id"], row["subject"], row["tags"], row["status"], row["visibility_scope"], row["management_scope"], row["is_standard"], series_id, new_version_no, payload.change_note, user["id"], ts, ts),
+        (new_name, user["id"], row["subject"], row["tags"], row["status"], row["visibility_scope"], row["management_scope"], row["is_standard"], int(row["standard_sort_order"] or 0), series_id, new_version_no, payload.change_note, user["id"], ts, ts),
     )
     new_show_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
     set_entity_tags(
@@ -305,10 +305,10 @@ def iterate_upgrade_show(
     ts = now_iso()
     db.execute(
         """
-        INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope, management_scope, is_standard, series_id, version_no, change_note, updated_by, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope, management_scope, is_standard, standard_sort_order, series_id, version_no, change_note, updated_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (payload.name if payload.name is not None else row["name"], user["id"], row["subject"], row["tags"], row["status"], row["visibility_scope"], row["management_scope"], row["is_standard"], series_id, new_version_no, payload.change_note, user["id"], ts, ts),
+        (payload.name if payload.name is not None else row["name"], user["id"], row["subject"], row["tags"], row["status"], row["visibility_scope"], row["management_scope"], row["is_standard"], int(row["standard_sort_order"] or 0), series_id, new_version_no, payload.change_note, user["id"], ts, ts),
     )
     new_show_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
     set_entity_tags(
@@ -576,14 +576,15 @@ def merge_show(
         db.execute(
             """
             INSERT INTO shows (name, owner_id, subject, tags, status, visibility_scope,
-                               management_scope, is_standard, series_id, version_no,
+                               management_scope, is_standard, standard_sort_order, series_id, version_no,
                                change_note, updated_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name or target["name"], target["owner_id"], target["subject"],
                 target["tags"], target["status"], target["visibility_scope"],
-                target["management_scope"], target["is_standard"], target_series_id,
+                target["management_scope"], target["is_standard"],
+                int(target["standard_sort_order"] or 0), target_series_id,
                 new_version_no, change_note, user["id"], ts, ts,
             ),
         )

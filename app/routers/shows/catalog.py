@@ -19,6 +19,7 @@ from app.schemas.shows import (
     ShowResourceAppendPayload,
     ShowResourceHiddenPayload,
     ShowResourcesPayload,
+    ShowStandardOrderPayload,
     ShowStandardPayload,
     ShowUpdatePayload,
 )
@@ -45,6 +46,8 @@ from app.services.shows import (
     _show_row,
     _show_scope_tag_names,
     _show_scope_user_ids,
+    get_standard_show_order,
+    set_standard_show_order,
 )
 from app.services.resources import _normalise_scope_tags
 from app.services.tagging import entity_tag_names, set_entity_tags, tag_relation_join
@@ -58,6 +61,8 @@ import sqlite3
 import uuid
 
 router = APIRouter()
+
+_SHOW_SORT_KEYS = _PICK_SORT_KEYS | {"custom_asc", "custom_desc"}
 
 
 @router.get("/api/shows")
@@ -193,8 +198,12 @@ def list_shows(
     filter_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
     # 排序
-    sort_key = sort if sort in _PICK_SORT_KEYS else "updated_desc"
-    if sort_key.startswith("name"):
+    sort_key = sort if sort in _SHOW_SORT_KEYS else "updated_desc"
+    if sort_key == "custom_asc":
+        order = "COALESCE(NULLIF(standard_sort_order, 0), 1000000000 + id) ASC, id ASC"
+    elif sort_key == "custom_desc":
+        order = "COALESCE(NULLIF(standard_sort_order, 0), 1000000000 + id) DESC, id DESC"
+    elif sort_key.startswith("name"):
         order = "LOWER(COALESCE(name, '')) DESC" if sort_key.endswith("_desc") else "LOWER(COALESCE(name, '')) ASC"
     elif sort_key.startswith("created"):
         order = "COALESCE(created_at, '') DESC, id DESC" if sort_key.endswith("_desc") else "COALESCE(created_at, '') ASC, id ASC"
@@ -238,6 +247,15 @@ def list_shows(
         "all_tags": all_tags,
         "all_subjects": all_subjects,
     }
+
+
+@router.get("/api/shows/standard-order")
+def get_standard_show_order_api(
+    _: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_read_dep),
+) -> dict[str, Any]:
+    """读取标准放映标签分组与放映的自定义排序。"""
+    return get_standard_show_order(db)
 
 
 @router.post("/api/shows")
@@ -380,6 +398,63 @@ def update_show_standard(
     db.commit()
     maintain_archives(db)
     return {"ok": True, "standard": bool(payload.standard), "series_id": row["series_id"]}
+
+
+@router.put("/api/admin/shows/standard-order")
+def update_standard_show_order(
+    payload: ShowStandardOrderPayload,
+    _: sqlite3.Row = Depends(require_admin),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, Any]:
+    """保存标准放映页的标签分组顺序和各分组内放映顺序。"""
+    category = payload.category.strip()
+    groups: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    all_show_ids: list[int] = []
+    for group in payload.groups:
+        label = group.label.strip()
+        if not label:
+            raise HTTPException(400, "标签分组名称不能为空")
+        if label in seen_labels:
+            raise HTTPException(400, "排序分组存在重复标签")
+        seen_labels.add(label)
+        show_ids = [int(show_id) for show_id in group.show_ids]
+        if len(show_ids) != len(set(show_ids)):
+            raise HTTPException(400, "同一标签分组内不能重复排序同一放映")
+        all_show_ids.extend(show_ids)
+        groups.append({"label": label, "show_ids": show_ids})
+    unique_ids = list(dict.fromkeys(all_show_ids))
+    if not unique_ids:
+        raise HTTPException(400, "请选择需要排序的放映")
+
+    existing: dict[int, bool] = {}
+    for start in range(0, len(unique_ids), 500):
+        chunk = unique_ids[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT id, is_standard FROM shows WHERE id IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            existing[int(row["id"])] = bool(row["is_standard"])
+    if any(show_id not in existing for show_id in unique_ids):
+        raise HTTPException(404, "部分放映不存在，请刷新后重试")
+    if any(not existing[show_id] for show_id in unique_ids):
+        raise HTTPException(400, "排序列表包含非标准放映，请刷新后重试")
+
+    for index, show_id in enumerate(unique_ids, start=1):
+        db.execute(
+            "UPDATE shows SET standard_sort_order = ? WHERE id = ?",
+            (index * 10, show_id),
+        )
+    set_standard_show_order(db, category, groups)
+    db.commit()
+    return {
+        "ok": True,
+        "category": category,
+        "ordered": len(unique_ids),
+        "groups": groups,
+    }
 
 
 @router.delete("/api/shows/{show_id}")

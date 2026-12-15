@@ -5,11 +5,12 @@
 import json
 import logging
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from app.config import CONFIG_GROUPS, CONFIG_META, CONFIG_SECRET_MASK, PROPERTIES_FILE, ROOT_DIR, _coerce_value, read_config_secret, read_config_view, settings, write_properties
+from app.config import CONFIG_GROUPS, CONFIG_META, CONFIG_SECRET_MASK, PROPERTIES_FILE, ROOT_DIR, _coerce_value, read_config_secret, read_config_view, read_properties, reload_settings, settings, write_properties
 from app.core.permissions import require_system_admin
 from app.db import now_iso
 from app.routers.dependencies import ApiPayload, db_dep, db_read_dep
@@ -105,11 +106,25 @@ def api_admin_config_put(
             raise HTTPException(400, "备份周期必须在 1–720 小时之间")
         if key == "backup.retention" and not 1 <= int(coerced) <= 100:
             raise HTTPException(400, "备份保留版本数必须在 1–100 之间")
+        if key == "app.standard_show_category":
+            category = str(coerced).strip()
+            if len(category) > 64:
+                raise HTTPException(400, "标准放映分类标签名称不能超过 64 个字符")
+            if "-" in category:
+                raise HTTPException(400, "一级分类标签名称不能包含连字符 -")
+            if any(unicodedata.category(char).startswith("C") for char in category):
+                raise HTTPException(400, "标准放映分类标签名称不能包含控制字符")
+            if any(char in "，, \t\r\n" for char in category):
+                raise HTTPException(400, "一级分类标签名称不能包含空格或逗号")
+            updates[key] = category
 
     if not updates:
         return {"applied": [], "pending_restart": []}
 
     write_properties(updates)
+    # 热加载项立即同步到当前进程；配置读取也支持直接读取 properties，
+    # 因此多 worker 部署下无需重启即可看到最新值。
+    reload_settings()
     _audit_config_event(
         db,
         admin,
@@ -117,10 +132,8 @@ def api_admin_config_put(
         {"keys": sorted(updates)},
     )
 
-    # Backup settings are read from the properties file on every check, so
-    # they take effect without restarting the four Gunicorn workers.
-    applied = [key for key in updates if key.startswith("backup.")]
-    pending = [key for key in updates if not key.startswith("backup.")]
+    applied = [key for key in updates if CONFIG_META[key].get("hot_reload")]
+    pending = [key for key in updates if not CONFIG_META[key].get("hot_reload")]
 
     return {"applied": applied, "pending_restart": pending}
 
@@ -142,6 +155,10 @@ def api_config(
     from app.services.tag_defaults import resolved_defaults
     tag_defaults = resolved_defaults(db)
     resource_defaults = tag_defaults["resource_list"]
+    # 直接读取 properties，确保多 worker 部署下保存后立即生效。
+    standard_show_category = read_properties(PROPERTIES_FILE).get(
+        "app.standard_show_category", ""
+    ).strip()
     return {
         "site_name": settings.site_name,
         "site_description": settings.site_description,
@@ -157,6 +174,7 @@ def api_config(
         "feishu_app_id": settings.feishu_app_id if settings.feishu_sso_enabled else "",
         "resource_custom_tags": settings.user_custom_tags,
         "user_custom_tags": settings.user_custom_user_tags,
+        "standard_show_category": standard_show_category,
     }
 
 

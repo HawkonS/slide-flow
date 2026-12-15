@@ -64,6 +64,16 @@ class ShowStandardPayload(ShowPayload):
     standard: bool
 
 
+class ShowOrderGroupPayload(ApiPayload):
+    label: str = Field(..., min_length=1, max_length=64)
+    show_ids: list[PositiveId] = Field(default_factory=list, max_length=5000)
+
+
+class ShowStandardOrderPayload(ApiPayload):
+    category: str = Field(default="", max_length=64)
+    groups: list[ShowOrderGroupPayload] = Field(default_factory=list, max_length=500)
+
+
 class ShowDuplicatePayload(ShowPayload):
     name: ShowName
 

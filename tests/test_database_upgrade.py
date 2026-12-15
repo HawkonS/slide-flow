@@ -250,6 +250,8 @@ class DatabaseUpgradeTests(unittest.TestCase):
             if table == 'resources':
                 self.assertIsNone(current.pop('deleted_at'))
                 self.assertGreater(current.pop('next_version_no'), original['current_version'])
+            if table == 'shows':
+                self.assertEqual(current.pop('standard_sort_order'), 0)
             self.assertEqual(current.pop('secrecy_level'), '')
             original.pop('secrecy_level')
             current.pop('tags')

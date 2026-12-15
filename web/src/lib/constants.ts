@@ -22,7 +22,9 @@ export type SortKey =
   | "created_desc"
   | "created_asc"
   | "name_asc"
-  | "name_desc";
+  | "name_desc"
+  | "custom_asc"
+  | "custom_desc";
 
 export const DEFAULT_SORT_KEY: SortKey = "updated_desc";
 

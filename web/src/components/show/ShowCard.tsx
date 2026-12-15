@@ -26,6 +26,7 @@ import {
 import { isAdminRole, Show, ShowResourceAccessible } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { cn } from "@/lib/utils";
 
 export interface ShowCardProps {
   show: Show;
@@ -35,9 +36,11 @@ export interface ShowCardProps {
   onIterate?: () => void;
   onDelete?: (show: Show) => void;
   onToggleStandard?: (show: Show) => void;
+  /** template：与标准模板卡片保持相同尺寸和外观。 */
+  size?: "default" | "template";
 }
 
-export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelete, onToggleStandard }: ShowCardProps) {
+export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelete, onToggleStandard, size = "default" }: ShowCardProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const accessibleResources = show.resources.filter(
@@ -83,7 +86,12 @@ export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelet
       tabIndex={0}
       onClick={() => onOpen?.(show)}
       onKeyDown={handleKeyDown}
-      className="group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "group relative flex cursor-pointer flex-col overflow-hidden border bg-card text-card-foreground shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        size === "template"
+          ? "rounded-xl ring-1 ring-transparent duration-200 hover:-translate-y-1 hover:shadow-lg hover:ring-primary/20"
+          : "rounded-lg hover:-translate-y-0.5 hover:shadow-md",
+      )}
     >
       <div className="relative aspect-[16/9] w-full overflow-hidden bg-muted">
         {/* 没有资源时显示空状态 */}
@@ -195,7 +203,7 @@ export function ShowCard({ show, onOpen, onEdit, onDuplicate, onIterate, onDelet
         </div>
       </div>
 
-      <div className="px-3 py-2.5">
+      <div className={cn("px-3 py-2.5", size === "template" && "flex min-h-12 items-center gap-2")}>
         <h3 className="line-clamp-1 text-[13px] font-medium">{show.name}</h3>
       </div>
     </article>

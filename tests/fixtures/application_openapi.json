@@ -8390,6 +8390,27 @@
         }
       }
     },
+    "/api/shows/standard-order": {
+      "get": {
+        "summary": "Get Standard Show Order Api",
+        "description": "读取标准放映标签分组与放映的自定义排序。",
+        "operationId": "get_standard_show_order_api_api_shows_standard_order_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Standard Show Order Api Api Shows Standard Order Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shows/{show_id}": {
       "get": {
         "summary": "Get Show",
@@ -8583,6 +8604,47 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Update Show Standard Api Admin Shows  Show Id  Standard Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/shows/standard-order": {
+      "put": {
+        "summary": "Update Standard Show Order",
+        "description": "保存标准放映页的标签分组顺序和各分组内放映顺序。",
+        "operationId": "update_standard_show_order_api_admin_shows_standard_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShowStandardOrderPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Update Standard Show Order Api Admin Shows Standard Order Put"
                 }
               }
             }
@@ -13119,6 +13181,31 @@
         "title": "ShowMergePayload",
         "description": "把另一个放映的最新版本合并为当前放映的最新版本。"
       },
+      "ShowOrderGroupPayload": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "show_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "Show Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "ShowOrderGroupPayload"
+      },
       "ShowRemarkPayload": {
         "properties": {
           "content_html": {
@@ -13176,6 +13263,27 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ShowResourcesPayload"
+      },
+      "ShowStandardOrderPayload": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Category",
+            "default": ""
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ShowOrderGroupPayload"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ShowStandardOrderPayload"
       },
       "ShowStandardPayload": {
         "properties": {

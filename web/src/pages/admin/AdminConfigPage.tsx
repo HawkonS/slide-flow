@@ -44,6 +44,10 @@ interface UpdateResponse {
   pending_restart: string[];
 }
 
+interface PresetTagGroupsResponse {
+  groups: Array<{ category: string; tags?: unknown[] }>;
+}
+
 function isValidValue(raw: string, type: ConfigItem["type"]): boolean {
   if (type === "str" || type === "bool") return true;
   if (raw.trim() === "") return false;
@@ -58,6 +62,19 @@ export function AdminConfigPage() {
     queryKey: ["admin", "config"],
     queryFn: async () => api<ConfigResponse>("/api/admin/config"),
   });
+
+  // 标准放映分类展示可填写已有的一级分类标签，使用与标签输入共用的缓存。
+  const { data: presetTagData } = useQuery({
+    queryKey: ["preset-tags", "resource"],
+    queryFn: () => api<PresetTagGroupsResponse>("/api/tags"),
+    staleTime: 30_000,
+  });
+  const resourceCategories = React.useMemo(() => {
+    const names = (presetTagData?.groups ?? [])
+      .map((group) => group.category.trim())
+      .filter((category) => category && category !== "未分类");
+    return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  }, [presetTagData]);
 
   // 当前编辑中的值
   const [draft, setDraft] = React.useState<Record<string, string>>({});
@@ -124,6 +141,8 @@ export function AdminConfigPage() {
         toast.success("保存成功");
       }
       qc.invalidateQueries({ queryKey: ["admin", "config"] });
+      // 标准放映等公开页面读取 /api/config，保存后立即刷新。
+      qc.invalidateQueries({ queryKey: ["config"] });
     },
     onError: (err: Error) => toast.error(err.message || "保存失败"),
   });
@@ -260,6 +279,59 @@ export function AdminConfigPage() {
                               <span className="text-sm text-muted-foreground">
                                 {value === "true" || value === "1" ? "已启用" : "已关闭"}
                               </span>
+                            </div>
+                          ) : key === "app.standard_show_category" ? (
+                            <div className="max-w-md space-y-2">
+                              <Input
+                                value={value}
+                                placeholder="填写一级分类标签名称，如：场景；留空则平铺展示"
+                                list="standard-show-category-options"
+                                aria-label={item.label}
+                                onChange={(e) =>
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.value,
+                                  }))
+                                }
+                                className={cn(
+                                  "max-w-md",
+                                  !valid && "border-destructive focus-visible:ring-destructive"
+                                )}
+                              />
+                              <datalist id="standard-show-category-options">
+                                {resourceCategories.map((category) => (
+                                  <option key={category} value={category} />
+                                ))}
+                              </datalist>
+                              {resourceCategories.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs text-muted-foreground">已有分类：</span>
+                                  {resourceCategories.map((category) => (
+                                    <button
+                                      key={category}
+                                      type="button"
+                                      onClick={() =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          [key]: category,
+                                        }))
+                                      }
+                                      className={cn(
+                                        "rounded-md border px-2 py-0.5 text-xs transition-colors",
+                                        value.trim() === category
+                                          ? "border-primary/50 bg-primary/10 text-primary"
+                                          : "bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                      )}
+                                    >
+                                      {category}
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-muted-foreground">
+                                  暂无已有分类，可在标签管理中创建后再填写。
+                                </p>
+                              )}
                             </div>
                           ) : (
                             <div className="relative max-w-md">

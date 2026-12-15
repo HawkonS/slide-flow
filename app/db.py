@@ -679,6 +679,7 @@ def init_db() -> None:
                 management_scope TEXT NOT NULL CHECK(management_scope IN ('public', 'partial', 'private')),
                 secrecy_level TEXT NOT NULL DEFAULT '',
                 is_standard INTEGER NOT NULL DEFAULT 0 CHECK(is_standard IN (0, 1)),
+                standard_sort_order INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 series_id TEXT NOT NULL DEFAULT '',
                 version_no INTEGER NOT NULL DEFAULT 1,
@@ -959,6 +960,9 @@ def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
     task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
     if "archived_at" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT")
+    show_columns = {row["name"] for row in db.execute("PRAGMA table_info(shows)")}
+    if "standard_sort_order" not in show_columns:
+        db.execute("ALTER TABLE shows ADD COLUMN standard_sort_order INTEGER NOT NULL DEFAULT 0")
     for table in ("resources", "resource_versions"):
         columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
         if "deleted_at" not in columns:

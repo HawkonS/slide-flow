@@ -43,6 +43,12 @@ export interface PaginatedQueryResult<T> {
   refetch: () => Promise<unknown>;
 }
 
+// Disabled/pending queries must keep stable empty references. Returning a fresh
+// [] on every render makes dependent effects (selection pruning, etc.) run
+// continuously and can starve router transitions.
+const EMPTY_ITEMS: never[] = [];
+const EMPTY_FACETS: never[] = [];
+
 export function usePaginatedQuery<T>(
   options: PaginatedQueryOptions<T>,
 ): PaginatedQueryResult<T> {
@@ -70,12 +76,12 @@ export function usePaginatedQuery<T>(
   const totalPages = data ? Math.max(1, Math.ceil(total / pageSize)) : 0;
 
   return {
-    items: data?.items ?? [],
+    items: data?.items ?? EMPTY_ITEMS,
     total,
     totalPages,
-    allTags: data?.all_tags ?? [],
-    allSubjects: data?.all_subjects ?? [],
-    allSeries: data?.all_series ?? [],
+    allTags: data?.all_tags ?? EMPTY_FACETS,
+    allSubjects: data?.all_subjects ?? EMPTY_FACETS,
+    allSeries: data?.all_series ?? EMPTY_FACETS,
     isLoading,
     isFetching,
     isError,

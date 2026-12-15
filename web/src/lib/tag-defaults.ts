@@ -20,6 +20,8 @@ export interface PublicConfig {
   logo_svg_path?: string;
   resource_custom_tags?: boolean;
   user_custom_tags?: boolean;
+  /** 标准放映按该一级分类下的二级标签拆分展示；为空时保持平铺展示。 */
+  standard_show_category?: string;
   tag_defaults?: Partial<Record<DefaultScene, SceneDefaults>>;
 }
 export function usePublicConfig() {

@@ -1,8 +1,8 @@
 import * as React from "react";
-import { useSceneFilters } from "@/lib/tag-defaults";
+import { usePublicConfig, useSceneFilters } from "@/lib/tag-defaults";
 import { useOpenDetail, useRestoreListScroll } from "@/lib/detail-navigation";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, ChevronDown, ClipboardList, ListChecks, Plus, Star, Trash2, X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDownUp, Check, ChevronDown, ClipboardList, FolderTree, ListChecks, MonitorPlay, Plus, Tags, Trash2, X } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
@@ -12,24 +12,30 @@ import { ShowCard } from "@/components/show/ShowCard";
 import { ShowListView } from "@/components/show/ShowListView";
 import { ShowFilters } from "@/components/show/ShowFilters";
 import { ShowEditDialog } from "@/components/show/ShowEditDialog";
+import { ShowSortDialog, type ShowSortDialogGroup } from "@/components/show/ShowSortDialog";
 import {
   DeleteScopeDialog,
   type DeleteScope,
 } from "@/components/common/DeleteScopeDialog";
 import { ConfirmDialog, PromptDialog } from "@/components/common/ConfirmDialog";
 import { ListFooter } from "@/components/common/ListFooter";
+import { PageMetrics } from "@/components/common/PageMetrics";
 import { PageHeader } from "@/components/common/PageHeader";
 import { ResultsLoadingSkeleton } from "@/components/common/PageLoadingSkeleton";
-import { api } from "@/lib/api";
+import { api, apiWithTimeout } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
-import { serializeTags, Show } from "@/lib/types";
+import { isAdminRole, serializeTags, Show } from "@/lib/types";
 import { useResponsiveGrid } from "@/lib/use-grid-layout";
 import { DEFAULT_SORT_KEY } from "@/lib/constants";
-import { usePaginatedQuery } from "@/lib/use-paginated-query";
+import { type PaginatedResponse, usePaginatedQuery } from "@/lib/use-paginated-query";
 import { readShowCreateDraft, showCreateDraftKey, type ShowCreateDraft } from "@/lib/show-create-draft";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ViewModeSwitch } from "@/components/common/ViewModeSwitch";
+import {
+  groupStandardShowsBySecondaryCategory,
+  type StandardShowOrderState,
+} from "@/lib/standard-show-groups";
 
 /* ---- URL 持久化状态类型与默认值 ---- */
 interface ShowUrlState {
@@ -49,6 +55,42 @@ const URL_DEFAULTS: ShowUrlState = {
   tags: [], tm: "all", sort: DEFAULT_SORT_KEY, p: 1, view: "card",
 };
 
+const STANDARD_SHOW_URL_DEFAULTS: ShowUrlState = {
+  ...URL_DEFAULTS,
+  sort: "custom_asc",
+};
+
+const EMPTY_SHOWS: Show[] = [];
+const EMPTY_TAGS: string[] = [];
+
+type ShowListParams = Record<string, string | number | boolean | undefined>;
+
+async function fetchAllShowPages(
+  params: ShowListParams,
+  signal: AbortSignal,
+): Promise<PaginatedResponse<Show>> {
+  const fetchPage = (pageNumber: number) =>
+    apiWithTimeout<PaginatedResponse<Show>>(
+      "/api/shows",
+      {
+        signal,
+        params: { ...params, page: pageNumber, page_size: 200 },
+      },
+      20_000,
+    );
+  const first = await fetchPage(1);
+  const pageCount = Math.ceil(first.total / 200);
+  const rest = pageCount > 1
+    ? await Promise.all(
+        Array.from({ length: pageCount - 1 }, (_, index) => fetchPage(index + 2)),
+      )
+    : [];
+  return {
+    ...first,
+    items: [first.items, ...rest.map((result) => result.items)].flat(),
+  };
+}
+
 export interface ShowsPageProps {
   standardOnly?: boolean;
 }
@@ -58,14 +100,19 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
   const navigate = useNavigate();
   const openDetail = useOpenDetail();
   const queryClient = useQueryClient();
+  const publicConfig = usePublicConfig();
+  const categoryDisplay = standardOnly
+    ? (publicConfig.data?.standard_show_category ?? "").trim()
+    : "";
+  const groupedDisplay = categoryDisplay !== "";
 
   // 分页
   const contentRef = React.useRef<HTMLDivElement>(null);
-  const { pageSize: cardPageSize, gridStyle, ready: gridReady } = useResponsiveGrid(contentRef, {
-    columnStep: standardOnly ? 360 : 300,
-    maxCols: standardOnly ? 3 : 4,
-    titleHeight: 48,
-  });
+  // 标准放映与标准模板共用同一套网格和卡片尺寸；分类展示时与模板页一样缩进 16px。
+  const { pageSize: cardPageSize, gridStyle, ready: gridReady } = useResponsiveGrid(
+    contentRef,
+    standardOnly ? { widthOffset: groupedDisplay ? 16 : 0 } : undefined,
+  );
   const [listPageSize, setListPageSize] = React.useState(12);
   const [listPageReady, setListPageReady] = React.useState(false);
   React.useEffect(() => {
@@ -84,10 +131,17 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
   }, []);
 
   // 筛选 + 页码统一编码到 URL ?s=…
-  const { state: urlState, setState: setUrlState, filters, ready: filtersReady } = useSceneFilters(standardOnly ? "standard_show_list" : "show_list", URL_DEFAULTS);
+  const { state: urlState, setState: setUrlState, filters, ready: filtersReady } = useSceneFilters(
+    standardOnly ? "standard_show_list" : "show_list",
+    standardOnly ? STANDARD_SHOW_URL_DEFAULTS : URL_DEFAULTS,
+  );
   const viewMode = standardOnly ? "card" : urlState.view === "list" ? "list" : "card";
   const pageSize = viewMode === "list" ? listPageSize : cardPageSize;
   const queryReady = filtersReady && (viewMode === "list" ? listPageReady : gridReady);
+  // 显式 URL 状态不等待默认筛选配置，但标准放映仍需先知道是否启用分类展示，
+  // 避免先发一次平铺分页请求再改发完整列表请求。
+  const configReady = !standardOnly || !publicConfig.isPending;
+  const listQueryReady = queryReady && configReady;
   const setViewMode = (view: "card" | "list") => {
     if (standardOnly) return;
     setUrlState((prev) => ({ ...prev, view, p: 1 }));
@@ -135,10 +189,42 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
     params: apiParams,
     page,
     pageSize,
-    enabled: queryReady,
+    enabled: listQueryReady && !groupedDisplay,
   });
 
-  useRestoreListScroll(queryReady && !isLoading && !isFetching && !isError);
+  // 分类展示需要按标签完整分组，加载全部筛选结果（每页 200 条）。
+  const groupedShowsQuery = useQuery({
+    queryKey: ["shows", "grouped", JSON.stringify(apiParams), categoryDisplay],
+    queryFn: ({ signal }) => fetchAllShowPages(apiParams, signal),
+    enabled: listQueryReady && groupedDisplay,
+  });
+  const standardOrderQuery = useQuery({
+    queryKey: ["shows", "standard-order"],
+    queryFn: () => api<StandardShowOrderState>("/api/shows/standard-order"),
+    enabled: standardOnly,
+    staleTime: 30_000,
+  });
+
+  const displayedShows = groupedDisplay ? groupedShowsQuery.data?.items ?? EMPTY_SHOWS : shows;
+  const displayedTotal = groupedDisplay ? groupedShowsQuery.data?.total ?? 0 : total;
+  const displayedIsLoading = groupedDisplay ? groupedShowsQuery.isLoading : isLoading;
+  const displayedIsFetching = groupedDisplay ? groupedShowsQuery.isFetching : isFetching;
+  const displayedIsError = groupedDisplay ? groupedShowsQuery.isError : isError;
+  const displayedError = groupedDisplay ? groupedShowsQuery.error : error;
+  const displayTags = groupedDisplay ? groupedShowsQuery.data?.all_tags ?? EMPTY_TAGS : tags;
+  const displaySubjects = groupedDisplay ? groupedShowsQuery.data?.all_subjects ?? EMPTY_TAGS : subjects;
+  const groupedShows = React.useMemo(
+    () => groupedDisplay
+      ? groupStandardShowsBySecondaryCategory(
+          groupedShowsQuery.data?.items ?? EMPTY_SHOWS,
+          categoryDisplay,
+          standardOrderQuery.data,
+        )
+      : [],
+    [groupedDisplay, groupedShowsQuery.data?.items, categoryDisplay, standardOrderQuery.data],
+  );
+
+  useRestoreListScroll(listQueryReady && !displayedIsLoading && !displayedIsFetching && !displayedIsError);
 
   // 页码越界检查
   // 增加 page !== 1 守卫，避免与其他 setPage 调用产生竞态、
@@ -163,6 +249,24 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
   const [selectingAll, setSelectingAll] = React.useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = React.useState(false);
   const [batchDeleting, setBatchDeleting] = React.useState(false);
+  const [sortOpen, setSortOpen] = React.useState(false);
+  const canManageStandardSort = standardOnly && isAdminRole(user?.role);
+  const sortShowsQuery = useQuery({
+    queryKey: ["shows", "standard-sort-list"],
+    queryFn: ({ signal }) => fetchAllShowPages({ standard_only: true, sort: "custom_asc" }, signal),
+    enabled: standardOnly && sortOpen,
+  });
+  const sortDialogGroups = React.useMemo<ShowSortDialogGroup[]>(() => {
+    const items = sortShowsQuery.data?.items ?? EMPTY_SHOWS;
+    if (groupedDisplay) {
+      return groupStandardShowsBySecondaryCategory(
+        items,
+        categoryDisplay,
+        standardOrderQuery.data,
+      ).map((group) => ({ label: group.name, shows: group.shows }));
+    }
+    return items.length > 0 ? [{ label: "全部放映", shows: items }] : [];
+  }, [sortShowsQuery.data?.items, groupedDisplay, categoryDisplay, standardOrderQuery.data]);
   const [draft, setDraft] = React.useState<ShowCreateDraft | null>(() =>
     readShowCreateDraft(user?.id),
   );
@@ -378,29 +482,55 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
     <div className="page-shell">
       <PageHeader
         title={standardOnly ? "标准放映" : "放映素材"}
-        description={standardOnly ? "按主体、标签和状态浏览标准放映。" : "按主体、标签和状态快速查找并管理放映素材。"}
-        count={total > 0 ? `共 ${total} 条` : "共 0 条"}
-        actions={!standardOnly && <ViewModeSwitch value={viewMode} onChange={setViewMode} label="放映视图" />}
+        description={
+          standardOnly
+            ? groupedDisplay
+              ? `由组织确认的对外标准版本，按「${categoryDisplay}」的二级标签浏览标准放映。`
+              : "由组织确认的对外标准版本，按主体、标签和状态浏览标准放映。"
+            : "按主体、标签和状态快速查找并管理放映素材。"
+        }
+        count={displayedTotal > 0 ? `共 ${displayedTotal} 条` : "共 0 条"}
+        actions={standardOnly ? (
+          <>
+            {canManageStandardSort && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5"
+                onClick={() => setSortOpen(true)}
+              >
+                <ArrowDownUp className="h-3.5 w-3.5" />排序
+              </Button>
+            )}
+            <Button size="sm" className="h-9 gap-1.5" asChild>
+              <Link to="/manage/shows">
+                <MonitorPlay className="h-3.5 w-3.5" />查看全部放映
+              </Link>
+            </Button>
+          </>
+        ) : (
+          <ViewModeSwitch value={viewMode} onChange={setViewMode} label="放映视图" />
+        )}
       />
 
       {standardOnly && (
-        <section className="flex flex-col gap-3 border-l-4 border-amber-400 bg-muted/30 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"><Star className="h-4 w-4 fill-current" /></div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold">由组织精选的标准放映</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">由组织确认的对外标准版本。</p>
-              </div>
-            </div>
-            <Link to="/manage/shows" className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-md border bg-background px-3 py-2 text-xs font-medium transition hover:bg-accent sm:self-auto">查看全部放映<ArrowRight className="h-3.5 w-3.5" /></Link>
-        </section>
+        <PageMetrics
+          ariaLabel="标准放映统计"
+          items={[
+            { label: "放映", value: displayedTotal, icon: MonitorPlay },
+            { label: "主体", value: displaySubjects.length, icon: FolderTree },
+            { label: "标签", value: displayTags.length, icon: Tags },
+          ]}
+        />
       )}
 
       <ShowFilters
         filters={filters}
-        subjects={subjects}
-        tags={tags}
+        subjects={displaySubjects}
+        tags={displayTags}
         hidePermission={standardOnly}
+        defaultSort={standardOnly ? "custom_asc" : DEFAULT_SORT_KEY}
+        showCustomSort={standardOnly}
         actions={
           user && !standardOnly ? (
             <>
@@ -452,20 +582,41 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
 
       {/* 内容区 */}
       <div ref={contentRef} data-list-scroll="results" className="min-h-0 flex-1 overflow-auto">
-        {!queryReady || isLoading ? (
+        {!listQueryReady || displayedIsLoading ? (
           <ResultsLoadingSkeleton viewMode={viewMode} count={pageSize} gridStyle={gridStyle} />
-        ) : isError ? (
+        ) : displayedIsError ? (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-            加载失败：{error?.message || "未知错误"}
+            加载失败：{displayedError?.message || "未知错误"}
           </div>
-        ) : shows.length === 0 ? (
+        ) : displayedShows.length === 0 ? (
           <div className="rounded-md border border-dashed py-16 text-center text-sm text-muted-foreground">
             {standardOnly ? "暂无标准放映" : "没有匹配的放映素材"}
+          </div>
+        ) : groupedDisplay ? (
+          <div className="flex flex-col gap-10 pb-4">
+            {groupedShows.map((group) => (
+              <section key={group.name} className="space-y-5">
+                <div className="flex items-center gap-3">
+                  <span className="inline-block h-6 w-1 rounded-full bg-primary" />
+                  <h2 className="text-lg font-semibold tracking-tight">{group.name}</h2>
+                  <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                    {group.shows.length}
+                  </span>
+                </div>
+                <div className="pl-4">
+                  <div className="grid content-start" style={gridStyle}>
+                    {group.shows.map((s) => (
+                      <ShowCard key={s.id} show={s} onOpen={handleOpenDetail} size="template" />
+                    ))}
+                  </div>
+                </div>
+              </section>
+            ))}
           </div>
         ) : (
           viewMode === "list" ? (
             <ShowListView
-              shows={shows}
+              shows={displayedShows}
               onOpen={handleOpenDetail}
               onEdit={standardOnly ? undefined : handleEdit}
               onDuplicate={standardOnly ? undefined : handleDuplicate}
@@ -480,7 +631,7 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
             />
           ) : (
             <div className="grid content-start" style={gridStyle}>
-              {shows.map((s) => (
+              {displayedShows.map((s) => (
                 <ShowCard
                   key={s.id}
                   show={s}
@@ -490,6 +641,7 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
                   onIterate={standardOnly ? undefined : () => openDetail(`/shows/${s.id}/iterate`)}
                   onDelete={standardOnly ? undefined : handleDelete}
                   onToggleStandard={standardOnly ? undefined : (show) => standardMutation.mutate(show)}
+                  size={standardOnly ? "template" : "default"}
                 />
               ))}
             </div>
@@ -497,13 +649,15 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
       </div>
 
       {/* 分页条 */}
-      <ListFooter
-        page={page}
-        pageSize={pageSize}
-        total={queryReady && !isLoading && !isError && shows.length > 0 ? total : 0}
-        onPageChange={setPage}
-        loading={isLoading}
-      />
+      {!groupedDisplay && (
+        <ListFooter
+          page={page}
+          pageSize={pageSize}
+          total={listQueryReady && !isLoading && !isError && shows.length > 0 ? total : 0}
+          onPageChange={setPage}
+          loading={isLoading}
+        />
+      )}
 
       <ShowEditDialog
         open={editOpen}
@@ -512,8 +666,17 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
           if (!open) setEditShow(null);
         }}
         show={editShow}
-        tagSuggestions={tags}
-        subjectSuggestions={subjects}
+        tagSuggestions={displayTags}
+        subjectSuggestions={displaySubjects}
+      />
+
+      <ShowSortDialog
+        open={sortOpen}
+        onOpenChange={setSortOpen}
+        category={groupedDisplay ? categoryDisplay : ""}
+        groups={sortDialogGroups}
+        loading={sortShowsQuery.isLoading || (groupedDisplay && standardOrderQuery.isLoading)}
+        onSaved={() => filters.setSort("custom_asc")}
       />
 
       <Dialog open={draftOpen} onOpenChange={setDraftOpen}>

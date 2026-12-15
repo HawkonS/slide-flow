@@ -1,11 +1,11 @@
 # Application contract baseline
 
 `application_routes.json` and `application_openapi.json` were last reviewed and
-updated on 2026-11-15 from `app.main.app`. The capture imported the application
+updated on 2026-12-15 from `app.main.app`. The capture imported the application
 but did not enter its startup/lifespan or initialize the live database.
 
-The baseline contains 241 registered routes (239 HTTP, one WebSocket and one
-static mount) and 195 OpenAPI paths. It includes the reviewed setup,
+The baseline contains 243 registered routes (241 HTTP, one WebSocket and one
+static mount) and 197 OpenAPI paths. It includes the reviewed setup,
 password-reset, paginated user management, bounded user search, managed user
 avatar, resource-share, renderer-font-task, renderer batch-source and bounded log-tail contracts,
 plus persistent system-upgrade status.
@@ -70,3 +70,8 @@ The resource-merge review adds POST `/api/resources/{resource_id}/merge` and the
 ones, into the target resource, remaps show pages and show remarks, transfers
 share links and pins, then removes the source resource. The target keeps its own
 name, permissions and tags. No existing route or model changed.
+
+The standard-show ordering review adds GET `/api/shows/standard-order` and PUT
+`/api/admin/shows/standard-order`, plus the `ShowOrderGroupPayload` and
+`ShowStandardOrderPayload` models. The standard-show list sort also accepts
+`custom_asc` and `custom_desc`; existing sort options and defaults are unchanged.

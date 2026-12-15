@@ -9,6 +9,7 @@ import {
   DEFAULT_RESOURCE_SUBJECT,
   DEFAULT_SORT_KEY,
   RESOURCE_PERMISSION_OPTIONS,
+  type SortKey,
 } from "@/lib/constants";
 import { useMetadataTagOptions } from "@/components/resource/MetadataTagSelect";
 import { cn } from "@/lib/utils";
@@ -29,9 +30,21 @@ export interface ShowFiltersProps {
   actions?: React.ReactNode;
   /** 标准放映是精选目录，不显示与用户管理相关的权限筛选。 */
   hidePermission?: boolean;
+  /** 标准放映默认按自定义顺序展示。 */
+  defaultSort?: SortKey;
+  /** 是否为排序选项增加「自定义排序」。 */
+  showCustomSort?: boolean;
 }
 
-export function ShowFilters({ filters: s, subjects, tags, actions, hidePermission = false }: ShowFiltersProps) {
+export function ShowFilters({
+  filters: s,
+  subjects,
+  tags,
+  actions,
+  hidePermission = false,
+  defaultSort = DEFAULT_SORT_KEY,
+  showCustomSort = false,
+}: ShowFiltersProps) {
   const searchInput = useSearchInput(s.query, s.setQuery);
   const { options: statusTags } = useMetadataTagOptions("status");
   const statusOptions = React.useMemo<ChipOption[]>(
@@ -77,13 +90,13 @@ export function ShowFilters({ filters: s, subjects, tags, actions, hidePermissio
     filterDirtyCount > 0 ||
     s.subject !== "all" ||
     s.tags.length > 0 ||
-    s.sort !== DEFAULT_SORT_KEY;
+    s.sort !== defaultSort;
   const activeCount =
     (s.query.trim() ? 1 : 0) +
     filterDirtyCount +
     (s.subject !== "all" ? 1 : 0) +
     (s.tags.length > 0 ? 1 : 0) +
-    (s.sort !== DEFAULT_SORT_KEY ? 1 : 0);
+    (s.sort !== defaultSort ? 1 : 0);
 
   const filterControls = (
     <>
@@ -117,7 +130,8 @@ export function ShowFilters({ filters: s, subjects, tags, actions, hidePermissio
       <SortFilterChip
         value={s.sort}
         onChange={(v) => s.setSort(v)}
-        baseValue={DEFAULT_SORT_KEY}
+        baseValue={defaultSort}
+        includeCustomSort={showCustomSort}
       />
 
     </>

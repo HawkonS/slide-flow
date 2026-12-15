@@ -438,7 +438,9 @@ const SORT_FIELD_OPTIONS = [
   { v: "name", label: "文件名称" },
 ] as const;
 
-type SortField = (typeof SORT_FIELD_OPTIONS)[number]["v"];
+const CUSTOM_SORT_FIELD_OPTION = { v: "custom", label: "自定义排序" } as const;
+
+export type SortField = (typeof SORT_FIELD_OPTIONS)[number]["v"] | "custom";
 type SortDir = "asc" | "desc";
 
 export function splitSortKey(key: SortKey): { field: SortField; direction: SortDir } {
@@ -458,15 +460,20 @@ export function SortFilterChip({
   onChange,
   baseValue,
   compact = false,
+  includeCustomSort = false,
 }: {
   value: SortKey;
   onChange: (v: SortKey) => void;
   baseValue: SortKey;
   compact?: boolean;
+  includeCustomSort?: boolean;
 }) {
   const dirty = value !== baseValue;
   const { field, direction } = splitSortKey(value);
-  const fieldLabel = SORT_FIELD_OPTIONS.find((o) => o.v === field)?.label ?? "修改时间";
+  const sortOptions: readonly { v: SortField; label: string }[] = includeCustomSort
+    ? [...SORT_FIELD_OPTIONS, CUSTOM_SORT_FIELD_OPTION]
+    : SORT_FIELD_OPTIONS;
+  const fieldLabel = sortOptions.find((o) => o.v === field)?.label ?? "修改时间";
   const dirLabel = direction === "asc" ? "顺序" : "倒序";
   const summary = `${fieldLabel} · ${dirLabel}`;
   return (
@@ -522,7 +529,7 @@ export function SortFilterChip({
           </div>
         </div>
         <div className="max-h-72 overflow-auto">
-          {SORT_FIELD_OPTIONS.map((it) => {
+          {sortOptions.map((it) => {
             const active = it.v === field;
             return (
               <button

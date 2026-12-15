@@ -12,6 +12,7 @@ const stamp = '2026-10-12T00:00:00Z';
 const user = { id: 1, username: 'admin', name: '管理员', role: 'system_admin', session_version: 1 };
 const version = { id: 11, version_no: 1, preview_url: null, original_preview_url: null, font_names: [], created_at: stamp };
 const resource = { id: 1, detail_token: 'a'.repeat(32), name: '加载测试素材', subject: '产品', status: '正式', tags: '精选', current_version: 1, current: version, can_manage: true, owner_id: 1, owner: user, visibility_scope: 'public', management_scope: 'private', created_at: stamp, updated_at: stamp };
+const show = { ...resource, id: 36, name: '布局测试放映', is_standard: false, version_no: 1, latest_version_no: 1, version_count: 1, has_other_versions: false, all_resource_ids: [resource.id], resources: [{ ...resource, version_no: 1, latest_version_no: 1, accessible: true }] };
 const config = { site_name: 'Slide Flow', tag_defaults: { resource_list: { subject: '产品', status: '正式', resource_tags: ['精选'] } } };
 const list = (query, name = resource.name) => ({ items: [{ ...resource, name }], total: 1, page: Number(query.page), page_size: Number(query.page_size), all_tags: ['精选'], all_subjects: ['产品'] });
 const gate = () => { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; };
@@ -36,18 +37,38 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 
-async function fixture(t, { width = 390, configGate, onList, shows = [], tasks = [] } = {}) {
+async function fixture(t, {
+  width = 390,
+  configGate,
+  onList,
+  shows = [],
+  templates = [],
+  tasks = [],
+  configExtra = {},
+  adminConfig = null,
+  resourceTagGroups = [],
+  standardOrder = { category: '', groups: [] },
+} = {}) {
   const context = await browser.newContext({ viewport: { width, height: width < 768 ? 844 : 1000 }, serviceWorkers: 'block' });
   t.after(() => context.close());
   if (configGate) t.after(() => configGate.release());
-  const requests = [], chunks = [];
+  const requests = [], chunks = [], configSaves = [], standardOrderSaves = [];
   await context.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), p = url.pathname;
     const query = Object.fromEntries(url.searchParams);
     requests.push({ p, query });
     const json = data => route.fulfill({ json: data });
     if (p === '/api/me') return json({ user });
-    if (p === '/api/config') { if (configGate) await configGate.promise; return json(config); }
+    if (p === '/api/config') { if (configGate) await configGate.promise; return json({ ...config, ...configExtra }); }
+    if (p === '/api/tags') return json({ groups: resourceTagGroups });
+    if (p === '/api/admin/config') {
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON();
+        configSaves.push(body);
+        return json({ applied: Object.keys(body.items ?? {}), pending_restart: [] });
+      }
+      if (adminConfig) return json(adminConfig);
+    }
     if (p === '/api/version') return json({ commit: 'test', updated_at: stamp });
     if (p === '/api/resources') return onList ? onList(route, query) : json(list(query));
     if (p === '/api/resources/1') return json({ resource: { ...resource, versions: [version] } });
@@ -77,6 +98,14 @@ async function fixture(t, { width = 390, configGate, onList, shows = [], tasks =
     if (p === '/api/resources/delete-preview') return json({ targets: [{ id: 1, name: resource.name, version_count: 1, selected_version_count: 1, version_nos: [1], delete_resource: true }], has_references: false, show_count: 0, share_count: 0, shows: [], confirmation_token: 'test', available_actions: ['remove'] });
     if (p === '/api/me/home/stats') return json({ resources: {}, shows: {}, templates: {}, fonts: {} });
     if (p === '/api/shows') return json({ items: shows, total: shows.length, page: 1, page_size: 20, all_tags: [], all_subjects: [] });
+    if (p === '/api/shows/standard-order') return json(standardOrder);
+    if (p === '/api/admin/shows/standard-order' && request.method() === 'PUT') {
+      const body = request.postDataJSON();
+      standardOrderSaves.push(body);
+      const ids = new Set((body.groups ?? []).flatMap(group => group.show_ids ?? []));
+      return json({ ok: true, category: body.category ?? '', ordered: ids.size, groups: body.groups ?? [] });
+    }
+    if (p === '/api/templates') return json({ items: templates, total: templates.length, page: 1, page_size: 500, all_tags: [], all_subjects: [], all_series: [] });
     if (p === '/api/tasks') {
       const type = query.task_type;
       const status = query.status;
@@ -99,7 +128,7 @@ async function fixture(t, { width = 390, configGate, onList, shows = [], tasks =
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, [], 'uncaught browser errors'));
-  return { page, requests, chunks };
+  return { page, requests, chunks, configSaves, standardOrderSaves };
 }
 async function menu(page, action) {
   await page.getByRole('button', { name: /更多操作$/ }).click();
@@ -151,6 +180,291 @@ test('show lists wait for the measured grid before their first request', async t
   const lists = requests.filter(r => r.p === '/api/shows');
   assert.equal(lists.length, 1, JSON.stringify(lists));
   assert.ok(Number(lists[0].query.page_size) >= 6, JSON.stringify(lists[0]));
+});
+
+test('show cards use the same responsive grid as single-page resources', async t => {
+  for (const width of [1024, 1440]) {
+    const { page } = await fixture(t, { width, shows: [show] });
+    const measure = async path => {
+      await page.goto(origin + path);
+      const card = page.locator('[data-list-scroll="results"] article').first();
+      await card.waitFor();
+      return card.evaluate(element => {
+        const grid = element.parentElement;
+        const rect = element.getBoundingClientRect();
+        return {
+          columns: getComputedStyle(grid).gridTemplateColumns,
+          columnGap: getComputedStyle(grid).columnGap,
+          width: Math.round(rect.width * 100) / 100,
+        };
+      });
+    };
+    const resources = await measure('/resources');
+    const shows = await measure('/manage/shows');
+    assert.deepEqual(shows, resources, `show cards must match resource cards at ${width}px`);
+  }
+});
+
+const standardShow = (id, name, tags) => ({
+  ...show,
+  id,
+  name,
+  tags,
+  is_standard: true,
+  resources: [{ ...show.resources[0], name }],
+});
+
+test('standard shows split by secondary tags with section headings and template card size', async t => {
+  const listShows = [
+    standardShow(101, '汇报一', '场景-汇报,行业-制造'),
+    standardShow(102, '培训一', '场景-培训'),
+    standardShow(103, '汇报与培训', '场景-汇报,场景-培训'),
+    standardShow(104, '其他分类', '行业-制造'),
+  ];
+  const template = {
+    id: 7,
+    name: '标准模板样例',
+    subject: '产品',
+    series: '默认系列',
+    platform: null,
+    ratio: '16:9',
+    template_type: null,
+    preview_url: null,
+    original_preview_url: null,
+    download_url: null,
+    font_names: [],
+    missing_fonts: [],
+    updated_at: stamp,
+    created_at: stamp,
+  };
+  const { page, requests, standardOrderSaves } = await fixture(t, {
+    width: 1440,
+    shows: listShows,
+    templates: [template],
+    configExtra: { standard_show_category: '场景' },
+  });
+  await page.goto(origin + '/shows');
+  const results = page.locator('[data-list-scroll="results"]');
+  await results.getByRole('heading', { name: '汇报', exact: true }).waitFor();
+  await page.getByText('共 4 条', { exact: true }).waitFor();
+  await page.getByText('由组织确认的对外标准版本，按「场景」的二级标签浏览标准放映。', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /自定义排序 · 顺序/ }).waitFor();
+  assert.equal(await page.getByText('由组织精选的标准放映', { exact: true }).count(), 0);
+  const metrics = page.getByRole('region', { name: '标准放映统计' });
+  await metrics.waitFor();
+  await metrics.getByText('放映', { exact: true }).waitFor();
+  await metrics.getByText('主体', { exact: true }).waitFor();
+  await metrics.getByText('标签', { exact: true }).waitFor();
+  await metrics.getByText('4', { exact: true }).waitFor();
+
+  const sortButton = page.getByRole('button', { name: '排序', exact: true });
+  await sortButton.waitFor();
+  const viewAllLink = page.getByRole('link', { name: '查看全部放映', exact: true });
+  await viewAllLink.waitFor();
+  assert.equal(await viewAllLink.getAttribute('href'), '/manage/shows');
+  await sortButton.click();
+  const sortDialog = page.getByRole('dialog', { name: '排序' });
+  await sortDialog.getByText('拖动标签和放映调整顺序，保存后标准放映页默认按自定义顺序展示。', { exact: true }).waitFor();
+  await sortDialog.locator('[data-sort-item="group"]').first().waitFor();
+  const dialogGroupNames = await sortDialog
+    .locator('[data-sort-item="group"] > div:first-child strong')
+    .allTextContents();
+  assert.deepEqual([...dialogGroupNames].sort(), ['汇报', '培训', '未分类'].sort());
+  await sortDialog.getByRole('button', { name: '保存排序' }).click();
+  await sortDialog.waitFor({ state: 'hidden' });
+  await page.getByText('排序已更新', { exact: true }).waitFor();
+  assert.equal(standardOrderSaves.length, 1);
+  assert.equal(standardOrderSaves[0].category, '场景');
+  assert.deepEqual(
+    standardOrderSaves[0].groups.map(group => group.label),
+    dialogGroupNames,
+  );
+  const savedGroupMap = Object.fromEntries(
+    standardOrderSaves[0].groups.map(group => [group.label, group.show_ids]),
+  );
+  assert.deepEqual([...savedGroupMap['汇报']].sort(), [101, 103]);
+  assert.deepEqual([...savedGroupMap['培训']].sort(), [102, 103]);
+  assert.deepEqual(savedGroupMap['未分类'], [104]);
+
+  // 每个二级标签都是独立的大标题分组，不再出现外层一级分类标题或小字分组标题。
+  assert.equal(await results.getByRole('heading', { name: '场景', exact: true }).count(), 0);
+  const groupNames = await results.locator('section h2').allTextContents();
+  assert.deepEqual([...groupNames].sort(), ['汇报', '培训', '未分类'].sort());
+  assert.equal(groupNames.at(-1), '未分类', JSON.stringify(groupNames));
+
+  const groupCards = async name => results
+    .getByRole('heading', { name, exact: true })
+    .locator('xpath=ancestor::section[1]')
+    .locator('article')
+    .count();
+  assert.equal(await groupCards('汇报'), 2);
+  assert.equal(await groupCards('培训'), 2);
+  assert.equal(await groupCards('未分类'), 1);
+  assert.equal(await results.locator('article').count(), 5);
+
+  const showRequests = requests.filter(request => request.p === '/api/shows');
+  assert.ok(showRequests.length >= 1);
+  assert.ok(
+    showRequests.every(request =>
+      request.query.standard_only === 'true'
+      && request.query.page_size === '200'
+      && request.query.sort === 'custom_asc'),
+    JSON.stringify(showRequests),
+  );
+
+  const measureCard = async path => {
+    await page.goto(origin + path);
+    const card = page.locator('main article').first();
+    await card.waitFor();
+    return card.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      const grid = element.parentElement;
+      return {
+        width: Math.round(rect.width * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+        columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+      };
+    });
+  };
+  const showCard = await measureCard('/shows');
+  const templateCard = await measureCard('/templates');
+  assert.deepEqual(showCard, templateCard);
+});
+
+test('standard shows stay flat when no category is configured', async t => {
+  const { page, requests } = await fixture(t, {
+    width: 1280,
+    shows: [standardShow(101, '平铺放映', '场景-汇报')],
+    configExtra: { standard_show_category: '' },
+  });
+  await page.goto(origin + '/shows');
+  await page.locator('[data-list-scroll="results"] article').first().waitFor();
+  assert.equal(await page.locator('[data-list-scroll="results"] section section').count(), 0);
+  assert.equal(await page.getByRole('heading', { name: '场景', exact: true }).count(), 0);
+  const showRequests = requests.filter(request => request.p === '/api/shows');
+  assert.equal(showRequests.length, 1, JSON.stringify(showRequests));
+  assert.notEqual(showRequests[0].query.page_size, '200');
+  assert.equal(showRequests[0].query.sort, 'custom_asc');
+});
+
+test('standard show groups follow saved custom order', async t => {
+  const listShows = [
+    standardShow(101, '汇报一', '场景-汇报'),
+    standardShow(102, '培训一', '场景-培训'),
+    standardShow(103, '汇报与培训', '场景-汇报,场景-培训'),
+  ];
+  const { page } = await fixture(t, {
+    width: 1440,
+    shows: listShows,
+    configExtra: { standard_show_category: '场景' },
+    standardOrder: {
+      category: '场景',
+      groups: [
+        { label: '培训', show_ids: [103, 102] },
+        { label: '汇报', show_ids: [103, 101] },
+      ],
+    },
+  });
+  await page.goto(origin + '/shows');
+  const results = page.locator('[data-list-scroll="results"]');
+  await results.getByRole('heading', { name: '汇报', exact: true }).waitFor();
+  const groupNames = await results.locator('section h2').allTextContents();
+  assert.deepEqual(groupNames, ['培训', '汇报']);
+
+  const namesInGroup = async name => results
+    .getByRole('heading', { name, exact: true })
+    .locator('xpath=ancestor::section[1]')
+    .locator('article h3')
+    .allTextContents();
+  assert.deepEqual(await namesInGroup('培训'), ['汇报与培训', '培训一']);
+  assert.deepEqual(await namesInGroup('汇报'), ['汇报与培训', '汇报一']);
+});
+
+test('standard show sort dialog saves dragged tag and show order', async t => {
+  const listShows = [
+    standardShow(101, '汇报一', '场景-汇报'),
+    standardShow(102, '汇报二', '场景-汇报'),
+    standardShow(103, '培训一', '场景-培训'),
+  ];
+  const { page, standardOrderSaves } = await fixture(t, {
+    width: 1440,
+    shows: listShows,
+    configExtra: { standard_show_category: '场景' },
+  });
+  await page.goto(origin + '/shows');
+  await page.getByRole('heading', { name: '汇报', exact: true }).waitFor();
+  await page.getByRole('button', { name: '排序', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '排序' });
+  await dialog.locator('[data-sort-item="show"]').first().waitFor();
+  const groups = dialog.locator('[data-sort-item="group"]');
+  const reportRows = groups.first().locator('[data-sort-item="show"]');
+  await reportRows.nth(0).dragTo(reportRows.nth(1));
+  const groupHeaders = dialog.locator('[data-sort-item="group"] > div:first-child');
+  await groupHeaders.nth(0).dragTo(groups.nth(1), { targetPosition: { x: 20, y: 60 } });
+  await dialog.getByRole('button', { name: '保存排序' }).click();
+  await page.getByText('排序已更新', { exact: true }).waitFor();
+  assert.equal(standardOrderSaves.length, 1);
+  assert.deepEqual(standardOrderSaves[0], {
+    category: '场景',
+    groups: [
+      { label: '培训', show_ids: [103] },
+      { label: '汇报', show_ids: [102, 101] },
+    ],
+  });
+});
+
+for (const [label, category] of [['grouped', '场景'], ['flat', '']]) {
+  test(`leaving ${label} standard shows through the sidebar updates the page`, async t => {
+    const { page } = await fixture(t, {
+      width: 1280,
+      shows: [standardShow(101, '导航测试', '场景-汇报')],
+      configExtra: { standard_show_category: category },
+    });
+    await page.goto(origin + '/shows');
+    await page.locator('[data-list-scroll="results"] article').first().waitFor();
+    if (category) await page.getByRole('heading', { name: '汇报', exact: true }).waitFor();
+
+    await page.getByRole('link', { name: '标准模板', exact: true }).click();
+    await page.waitForURL('**/templates');
+    await page.getByRole('heading', { name: '标准模板', exact: true }).waitFor();
+
+    await page.getByRole('link', { name: '单页素材', exact: true }).click();
+    await page.waitForURL('**/resources');
+    await page.getByRole('heading', { name: '单页素材', exact: true }).waitFor();
+  });
+}
+
+test('admin config renders the standard show category field and saves a suggestion', async t => {
+  const adminConfig = {
+    groups: [{ key: 'app', label: '应用配置' }],
+    config: {
+      'app.standard_show_category': {
+        value: '',
+        label: '标准放映分类展示',
+        group: 'app',
+        hot_reload: true,
+        type: 'str',
+        secret: false,
+        desc: '填写标准放映分类标签的一级分类名称（如「场景」）',
+      },
+    },
+  };
+  const { page, configSaves } = await fixture(t, {
+    width: 1280,
+    adminConfig,
+    resourceTagGroups: [
+      { category: '场景', tags: [] },
+      { category: '未分类', tags: [] },
+    ],
+  });
+  await page.goto(origin + '/admin/config');
+  const input = page.getByLabel('标准放映分类展示', { exact: true });
+  await input.waitFor();
+  await page.getByRole('button', { name: '场景', exact: true }).click();
+  assert.equal(await input.inputValue(), '场景');
+  await page.getByRole('button', { name: '保存更改' }).click();
+  await page.getByText('保存成功', { exact: true }).waitFor();
+  assert.deepEqual(configSaves, [{ items: { 'app.standard_show_category': '场景' } }]);
 });
 
 test('invalid URL state still waits for defaults; explicit list state does not', async t => {
