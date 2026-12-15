@@ -195,7 +195,14 @@ def _execute_tagging_task(task_id: int) -> None:
                 if current and current["status"] != "cancelled":
                     _task_update(db, task_id, owner_id, status="cancelled", message="任务已取消")
                 return
-            content = call_chat_completion(base_url, api_key, model, _image_data_url(image), prompt)
+            content = call_chat_completion(
+                base_url,
+                api_key,
+                model,
+                _image_data_url(image),
+                prompt,
+                disable_thinking=bool(connection["disable_thinking"]),
+            )
             current = db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if (cancel_event and cancel_event.is_set()) or (current and current["status"] == "cancelled"):
                 if current and current["status"] != "cancelled":

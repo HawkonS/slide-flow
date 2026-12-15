@@ -173,6 +173,8 @@ def call_chat_completion(
     model: str,
     image_data_url: str,
     prompt: str,
+    *,
+    disable_thinking: bool = False,
 ) -> str:
     max_tokens = _CHAT_MAX_TOKENS
     while True:
@@ -188,6 +190,10 @@ def call_chat_completion(
                 ],
             }],
         }
+        if disable_thinking:
+            # Alibaba Bailian compatible models accept enable_thinking=false
+            # and then return the answer without hidden reasoning_content.
+            body["enable_thinking"] = False
         payload = _post_chat_completion(base_url, api_key, body)
         content, finish_reason = _chat_completion_content(payload)
         if content:
@@ -233,6 +239,7 @@ def serialize_connection(row: sqlite3.Row) -> dict[str, Any]:
         "base_url": str(row["base_url"]),
         "model": str(row["model"] or ""),
         "is_default": bool(row["is_default"]),
+        "disable_thinking": bool(row["disable_thinking"]),
         "api_key_set": bool(row["api_key_ciphertext"]),
         "api_key": API_KEY_MASK if row["api_key_ciphertext"] else "",
         "created_at": row["created_at"],
@@ -257,6 +264,7 @@ def upsert_connection(
     created_by: int,
     connection_id: int | None = None,
     is_default: bool = False,
+    disable_thinking: bool = False,
 ) -> sqlite3.Row:
     clean_name = name.strip()
     if not clean_name or len(clean_name) > 100:
@@ -276,8 +284,8 @@ def upsert_connection(
             raise ModelConnectionError("新连接必须填写 API Key")
         try:
             cursor = db.execute(
-                "INSERT INTO model_connections (name, base_url, api_key_ciphertext, model, is_default, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (clean_name, normalized_url, encrypted, clean_model, int(is_default), created_by, now, now),
+                "INSERT INTO model_connections (name, base_url, api_key_ciphertext, model, is_default, disable_thinking, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean_name, normalized_url, encrypted, clean_model, int(is_default), int(disable_thinking), created_by, now, now),
             )
         except sqlite3.IntegrityError as exc:
             raise ModelConnectionError("连接名称已存在") from exc
@@ -286,13 +294,14 @@ def upsert_connection(
         existing = connection_row(db, connection_id)
         try:
             db.execute(
-                "UPDATE model_connections SET name=?, base_url=?, api_key_ciphertext=?, model=?, is_default=?, updated_at=? WHERE id=?",
+                "UPDATE model_connections SET name=?, base_url=?, api_key_ciphertext=?, model=?, is_default=?, disable_thinking=?, updated_at=? WHERE id=?",
                 (
                     clean_name,
                     normalized_url,
                     encrypted or existing["api_key_ciphertext"],
                     clean_model,
                     int(is_default),
+                    int(disable_thinking),
                     now,
                     connection_id,
                 ),

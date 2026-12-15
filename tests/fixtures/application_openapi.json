@@ -12627,6 +12627,17 @@
               }
             ],
             "title": "Is Default"
+          },
+          "disable_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disable Thinking"
           }
         },
         "additionalProperties": false,
@@ -12662,6 +12673,11 @@
           "is_default": {
             "type": "boolean",
             "title": "Is Default",
+            "default": false
+          },
+          "disable_thinking": {
+            "type": "boolean",
+            "title": "Disable Thinking",
             "default": false
           }
         },

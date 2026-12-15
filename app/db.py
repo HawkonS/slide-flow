@@ -840,6 +840,7 @@ def init_db() -> None:
                 api_key_ciphertext TEXT NOT NULL,
                 model TEXT NOT NULL DEFAULT '',
                 is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0, 1)),
+                disable_thinking INTEGER NOT NULL DEFAULT 0 CHECK(disable_thinking IN (0, 1)),
                 created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -1104,6 +1105,14 @@ def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
     }
     if "lease_token_hash" not in font_task_columns:
         db.execute("ALTER TABLE renderer_font_tasks ADD COLUMN lease_token_hash TEXT")
+    connection_columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(model_connections)").fetchall()
+    }
+    if "disable_thinking" not in connection_columns:
+        db.execute(
+            "ALTER TABLE model_connections ADD COLUMN disable_thinking INTEGER NOT NULL DEFAULT 0"
+        )
 
 
     # Version 13 adds a Unicode-aware login key. Move every row through a

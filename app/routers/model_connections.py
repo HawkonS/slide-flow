@@ -28,6 +28,7 @@ class ModelConnectionPayload(ApiPayload):
     api_key: str = Field(default="", max_length=4000)
     model: str = Field(default="", max_length=200)
     is_default: bool = False
+    disable_thinking: bool = False
 
 
 class ModelConnectionPatchPayload(ApiPayload):
@@ -36,6 +37,7 @@ class ModelConnectionPatchPayload(ApiPayload):
     api_key: str | None = Field(default=None, max_length=4000)
     model: str | None = Field(default=None, max_length=200)
     is_default: bool | None = None
+    disable_thinking: bool | None = None
 
 
 class ModelConnectionPreviewPayload(ApiPayload):
@@ -73,6 +75,7 @@ def create_connection(
             model=payload.model,
             created_by=int(user["id"]),
             is_default=payload.is_default,
+            disable_thinking=payload.disable_thinking,
         )
     except ModelConnectionError as exc:
         raise _safe_error(exc) from exc
@@ -98,6 +101,11 @@ def update_connection(
             created_by=int(current["created_by"] or 0),
             connection_id=connection_id,
             is_default=bool(payload.is_default) if payload.is_default is not None else bool(current["is_default"]),
+            disable_thinking=(
+                bool(payload.disable_thinking)
+                if payload.disable_thinking is not None
+                else bool(current["disable_thinking"])
+            ),
         )
     except ModelConnectionError as exc:
         raise _safe_error(exc) from exc

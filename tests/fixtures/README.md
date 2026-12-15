@@ -75,3 +75,9 @@ The standard-show ordering review adds GET `/api/shows/standard-order` and PUT
 `/api/admin/shows/standard-order`, plus the `ShowOrderGroupPayload` and
 `ShowStandardOrderPayload` models. The standard-show list sort also accepts
 `custom_asc` and `custom_desc`; existing sort options and defaults are unchanged.
+
+The AI-tagging fast-mode review adds the optional `disable_thinking` flag to
+the model connection create/patch payloads and serialized connections; existing
+connections default to off. When enabled, vision completion requests include
+`enable_thinking=false` so reasoning-capable providers can return the tagging
+JSON without a hidden reasoning pass. No routes were added or removed.

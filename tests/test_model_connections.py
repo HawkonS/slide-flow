@@ -1,5 +1,6 @@
 """OpenAI-compatible model discovery and chat completion behavior."""
 
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,8 @@ from app.services.model_connections import (
     ModelConnectionError,
     call_chat_completion,
     list_remote_models,
+    serialize_connection,
+    upsert_connection,
 )
 
 
@@ -103,6 +106,82 @@ class ChatCompletionTests(unittest.TestCase):
                 "https://models.example/v1", "secret", "reasoning-model", "data:image/jpeg;base64,AA", "prompt"
             )
         self.assertEqual(post.call_count, 2)
+
+    @patch("app.services.model_connections.httpx.post")
+    def test_can_disable_thinking_for_fast_vision_completion(self, post):
+        post.return_value = self.response(self.completion('{"tags":["A"]}'))
+
+        content = call_chat_completion(
+            "https://bailian.example.com/compatible-mode/v1",
+            "secret",
+            "reasoning-model",
+            "data:image/jpeg;base64,AA",
+            "prompt",
+            disable_thinking=True,
+        )
+
+        self.assertEqual(content, '{"tags":["A"]}')
+        self.assertIs(post.call_args.kwargs["json"]["enable_thinking"], False)
+
+    @patch("app.services.model_connections.httpx.post")
+    def test_thinking_is_not_sent_by_default(self, post):
+        post.return_value = self.response(self.completion('{"tags":["A"]}'))
+
+        call_chat_completion(
+            "https://models.example/v1", "secret", "gpt-model", "data:image/jpeg;base64,AA", "prompt"
+        )
+
+        self.assertNotIn("enable_thinking", post.call_args.kwargs["json"])
+
+
+class ConnectionSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        self.db.execute(
+            """
+            CREATE TABLE model_connections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                base_url TEXT NOT NULL,
+                api_key_ciphertext TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                disable_thinking INTEGER NOT NULL DEFAULT 0,
+                created_by INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+    def test_disable_thinking_round_trips_through_upsert(self):
+        row = upsert_connection(
+            self.db,
+            name="百炼",
+            base_url="https://bailian.example.com/compatible-mode/v1",
+            api_key="secret",
+            model="vision-model",
+            created_by=1,
+            is_default=True,
+            disable_thinking=True,
+        )
+
+        self.assertTrue(serialize_connection(row)["disable_thinking"])
+
+        row = upsert_connection(
+            self.db,
+            name="百炼",
+            base_url="https://bailian.example.com/compatible-mode/v1",
+            api_key=None,
+            model="vision-model",
+            created_by=1,
+            connection_id=int(row["id"]),
+            is_default=True,
+            disable_thinking=False,
+        )
+        self.assertFalse(serialize_connection(row)["disable_thinking"])
 
 
 if __name__ == "__main__":

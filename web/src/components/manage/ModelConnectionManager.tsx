@@ -18,6 +18,7 @@ interface ModelConnection {
   api_key: string;
   api_key_set: boolean;
   is_default: boolean;
+  disable_thinking: boolean;
   updated_at: string;
 }
 
@@ -30,9 +31,10 @@ interface FormState {
   api_key: string;
   model: string;
   is_default: boolean;
+  disable_thinking: boolean;
 }
 
-const EMPTY: FormState = { id: null, name: "", base_url: "https://api.openai.com/v1", api_key: "", model: "", is_default: false };
+const EMPTY: FormState = { id: null, name: "", base_url: "https://api.openai.com/v1", api_key: "", model: "", is_default: false, disable_thinking: false };
 
 export function ModelConnectionManager() {
   const qc = useQueryClient();
@@ -45,8 +47,8 @@ export function ModelConnectionManager() {
 
   const saveMut = useMutation({
     mutationFn: () => form.id
-      ? api(`/api/admin/model-connections/${form.id}`, { method: "PATCH", json: { name: form.name, base_url: form.base_url, api_key: form.api_key, model: form.model, is_default: form.is_default } })
-      : api("/api/admin/model-connections", { method: "POST", json: { name: form.name, base_url: form.base_url, api_key: form.api_key, model: form.model, is_default: form.is_default } }),
+      ? api(`/api/admin/model-connections/${form.id}`, { method: "PATCH", json: { name: form.name, base_url: form.base_url, api_key: form.api_key, model: form.model, is_default: form.is_default, disable_thinking: form.disable_thinking } })
+      : api("/api/admin/model-connections", { method: "POST", json: { name: form.name, base_url: form.base_url, api_key: form.api_key, model: form.model, is_default: form.is_default, disable_thinking: form.disable_thinking } }),
     onSuccess: () => { toast.success("模型连接已保存"); setForm(EMPTY); setModels([]); void qc.invalidateQueries({ queryKey: ["admin", "model-connections"] }); },
     onError: (error: Error) => toast.error(error.message || "保存模型连接失败"),
   });
@@ -72,7 +74,7 @@ export function ModelConnectionManager() {
   });
 
   const startEdit = (connection: ModelConnection) => {
-    setForm({ id: connection.id, name: connection.name, base_url: connection.base_url, api_key: "", model: connection.model, is_default: connection.is_default });
+    setForm({ id: connection.id, name: connection.name, base_url: connection.base_url, api_key: "", model: connection.model, is_default: connection.is_default, disable_thinking: connection.disable_thinking });
     setModels([]);
   };
   const cancelEdit = () => { setForm(EMPTY); setModels([]); };
@@ -104,7 +106,7 @@ export function ModelConnectionManager() {
           ) : (data?.connections ?? []).map((connection) => (
             <div key={connection.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{connection.name}</span>{connection.is_default && <Badge variant="secondary">默认</Badge>}</div>
+                <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{connection.name}</span>{connection.is_default && <Badge variant="secondary">默认</Badge>}{connection.disable_thinking && <Badge variant="outline">关闭思考</Badge>}</div>
                 <p className="mt-1 truncate text-xs text-muted-foreground" title={connection.base_url}>{connection.base_url} · {connection.model || "未选择模型"}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">API Key：{connection.api_key_set ? "已配置" : "未配置"}</p>
               </div>
@@ -125,6 +127,10 @@ export function ModelConnectionManager() {
             <div><Label htmlFor="model-connection-key">API Key {form.id && <span className="font-normal text-muted-foreground">（留空保持不变）</span>}</Label><Input id="model-connection-key" type="password" className="mt-1.5" value={form.api_key} onChange={(event) => setForm((current) => ({ ...current, api_key: event.target.value }))} placeholder="sk-…" autoComplete="off" /></div>
             <div><Label htmlFor="model-connection-model">模型</Label><div className="mt-1.5 flex gap-2"><Select value={form.model || undefined} onValueChange={(value) => setForm((current) => ({ ...current, model: value }))}><SelectTrigger id="model-connection-model" className="min-w-0 flex-1"><SelectValue placeholder="先获取模型" /></SelectTrigger><SelectContent>{models.map((model) => <SelectItem key={model.id} value={model.id}>{model.id}</SelectItem>)}</SelectContent></Select><Button type="button" variant="outline" size="icon" title="获取模型" aria-label="获取模型" disabled={modelsMut.isPending || !form.base_url.trim() || (!form.id && !form.api_key.trim())} onClick={fetchModels}>{modelsMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}</Button></div></div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.is_default} onChange={(event) => setForm((current) => ({ ...current, is_default: event.target.checked }))} />设为默认连接</label>
+            <div>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.disable_thinking} onChange={(event) => setForm((current) => ({ ...current, disable_thinking: event.target.checked }))} />关闭思考（快速模式）</label>
+              <p className="mt-1 text-[11px] text-muted-foreground">请求会携带 enable_thinking=false，适用于支持该参数的百炼等模型。</p>
+            </div>
             <Button type="button" className="w-full gap-1.5" disabled={saveMut.isPending || !form.name.trim() || !form.base_url.trim() || (!form.id && !form.api_key.trim())} onClick={() => saveMut.mutate()}>{saveMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存连接</Button>
           </div>
         </div>
