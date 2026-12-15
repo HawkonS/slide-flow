@@ -13,6 +13,7 @@ import {
 
 import { DrawingCanvas, type DrawingCanvasRef, type DrawingMode } from "@/components/present/DrawingCanvas";
 import { usePresentChannel, usePlaybackSessionId } from "@/lib/present-channel";
+import { readPlaybackStartIndex } from "@/lib/playback-start";
 import { cn } from "@/lib/utils";
 import type { Show, ShowResource, ShowResourceAccessible } from "@/lib/types";
 import { useShowPlayback } from "@/lib/use-show-playback";
@@ -38,7 +39,7 @@ export function FullscreenPage() {
   };
 
   /* ---- slide state ---- */
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [currentIndex, setCurrentIndex] = useState(() => readPlaybackStartIndex(window.location.search));
   const playback = useShowPlayback(showId, currentIndex, { accessibleOnly: true });
   const { show, error, loading, thumbsReady, imageUrl: currentImageUrl } = playback;
   const playbackSession = usePlaybackSessionId();
@@ -67,6 +68,12 @@ export function FullscreenPage() {
   const channelRef = usePresentChannel(showId, show ? { ownerKey: playback.ownerKey, sessionId: playbackSession, packageId: playback.packageId } : undefined);
 
   const accessibleResources = playback.resources.filter(isAccessible);
+
+  // A hand-edited or stale `page` parameter must land on an existing slide.
+  useEffect(() => {
+    if (!accessibleResources.length) return;
+    setCurrentIndex(index => Math.min(index, accessibleResources.length - 1));
+  }, [accessibleResources.length]);
 
   /* ========== Fullscreen state tracking ========== */
 

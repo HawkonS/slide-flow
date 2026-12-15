@@ -124,6 +124,30 @@ test('offline presenter preserves hidden slides, pinned versions, all notes and 
   assert.deepEqual(consoleErrors, []);
 });
 
+test('fullscreen resolves the page query parameter and clamps stale page numbers', async t => {
+  const { page, cached } = await setup(t, { offline: true });
+  const url = baseUrl + '/shows/1/fullscreen?offline=true&package_id=' + cached.package_id;
+  await page.goto(url + '&page=4');
+  await page.getByText('点击开始放映', { exact: true }).click();
+  await page.getByText('4 / 7', { exact: true }).waitFor();
+  await page.goto(url + '&page=99');
+  await page.getByText('点击开始放映', { exact: true }).click();
+  await page.getByText('7 / 7', { exact: true }).waitFor();
+  await page.goto(url + '&page=oops');
+  await page.getByText('点击开始放映', { exact: true }).click();
+  await page.getByText('1 / 7', { exact: true }).waitFor();
+});
+
+test('presenter starts on the page query parameter and shows that slide on the display', async t => {
+  const { page, cached, consoleErrors } = await setup(t, { offline: true });
+  const popupPromise = page.waitForEvent('popup');
+  await page.goto(baseUrl + '/shows/1/presenter?offline=true&package_id=' + cached.package_id + '&page=5');
+  const display = await popupPromise;
+  await waitImage(page, 'Slide 5');
+  await waitImage(display, '幻灯片 5');
+  assert.deepEqual(consoleErrors, []);
+});
+
 test('a selected cache still rechecks server permission and cannot bypass an explicit 403', async t => {
   const { page, cached, requests } = await setup(t, { manifestStatus: 403 });
   await page.goto(baseUrl + '/shows/1/fullscreen?offline=true&package_id=' + cached.package_id);

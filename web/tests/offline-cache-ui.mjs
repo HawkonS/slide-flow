@@ -381,3 +381,39 @@ for (const cryptoMode of ['missing-uuid', 'missing-crypto', 'rejecting-crypto'])
     assert.deepEqual(errors, []);
   });
 }
+
+test('detail playback starts from the previewed page for fullscreen, presenter and display', { timeout: 60_000 }, async t => {
+  const { page, context, popups, errors } = await setup(t, 'missing-uuid');
+  await page.goto(origin + '/shows/1');
+  await page.getByRole('heading', { name: 'UI缓存01', exact: true }).waitFor();
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await page.getByText('3 / 3', { exact: true }).waitFor();
+
+  await page.getByRole('button', { name: '放映', exact: true }).click();
+  const fullscreen = await playerPage(context, '/fullscreen');
+  const fullscreenUrl = new URL(fullscreen.url());
+  assert.equal(fullscreenUrl.pathname, '/shows/1/fullscreen');
+  assert.equal(fullscreenUrl.searchParams.get('page'), '3', 'fullscreen carries the previewed page');
+  await fullscreen.getByText('点击开始放映', { exact: true }).click();
+  await fullscreen.getByText('3 / 3', { exact: true }).waitFor();
+  await visibleImage(fullscreen, 'img[alt=""][src^="blob:"].object-contain');
+  await fullscreen.close();
+
+  await page.getByRole('button', { name: '选择放映模式', exact: true }).click();
+  await page.getByRole('menuitem', { name: '讲演放映', exact: true }).click();
+  await page.waitForURL('**/shows/1/present?*');
+  const presenterUrl = new URL(page.url());
+  assert.equal(presenterUrl.searchParams.get('page'), '3', 'presenter carries the previewed page');
+  const display = await playerPage(context, '/display');
+  await visibleImage(page, 'img[alt="UI缓存01 第3页"][src^="blob:"].object-contain');
+  await visibleImage(display, 'img[alt="幻灯片 3"][src^="blob:"]');
+  const session = presenterUrl.searchParams.get('playback_session');
+  const preopen = popups.find(item => new URL(item.sourceUrl).pathname === '/shows/1' && item.name === 'slideflow-display-' + session);
+  assert.ok(preopen, 'the detail entry must preopen the display with the same session');
+  assert.equal(new URL(preopen.url, origin).searchParams.get('page'), '3', 'preopened display points at the same starting page');
+  await page.keyboard.press('ArrowLeft');
+  await visibleImage(page, 'img[alt="UI缓存01 第2页"][src^="blob:"].object-contain');
+  await visibleImage(display, 'img[alt="幻灯片 2"][src^="blob:"]');
+  assert.deepEqual(errors, []);
+});

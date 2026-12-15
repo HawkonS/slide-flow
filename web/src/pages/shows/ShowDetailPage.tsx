@@ -50,6 +50,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { RESOURCE_SCOPE_LABEL } from "@/lib/constants";
 import { api, getShowVersions } from "@/lib/api";
+import { playbackPageForPreview } from "@/lib/playback-start";
 import { parseTags, type Show, type ShowResource, type ShowResourceAccessible, type ShowResourceInaccessible, type UpdateInfo } from "@/lib/types";
 import { createClientId } from "@/lib/offline-session";
 
@@ -313,10 +314,16 @@ export function ShowDetailPage() {
   const versionOptions = versions.length ? versions : [{ id: show.id, version_no: show.version_no, name: show.name, change_note: show.change_note || "", resource_count: resources.length, created_at: show.created_at, owner: show.owner || { id: show.owner_id, username: "", name: null } }];
   const updates = updatesData?.updates ?? [];
   const tags = parseTags(show.tags);
-  const openFullscreen = () => window.open(`/shows/${show.id}/fullscreen`, "_blank", "popup=yes,width=1920,height=1080");
+  const openFullscreen = () => {
+    const startPage = playbackPageForPreview(resources, activeIndex, true);
+    const query = startPage !== null && startPage > 1 ? `?page=${startPage}` : "";
+    window.open(`/shows/${show.id}/fullscreen${query}`, "_blank", "popup=yes,width=1920,height=1080");
+  };
   const openPresenter = () => {
     const session = createClientId();
     const params = new URLSearchParams({ playback_session: session });
+    const startPage = playbackPageForPreview(resources, activeIndex, false);
+    if (startPage !== null && startPage > 1) params.set("page", String(startPage));
     window.open(`/shows/${show.id}/display?${params.toString()}`, `slideflow-display-${session}`, "popup=yes,width=1920,height=1080");
     navigate(`/shows/${show.id}/present?${params.toString()}`);
   };

@@ -31,6 +31,7 @@ import { toast } from "sonner";
 
 import { api, updateUserPreferences } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { readPlaybackStartIndex } from "@/lib/playback-start";
 import { useShowPlayback } from "@/lib/use-show-playback";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -198,9 +199,14 @@ export function PresenterPage() {
   const queryClient = useQueryClient();
   const showId = id ? parseInt(id, 10) : 0;
 
-  const [currentIndex, setCurrentIndex] = React.useState(0);
+  const [currentIndex, setCurrentIndex] = React.useState(() => readPlaybackStartIndex(window.location.search));
   const playback = useShowPlayback(showId, currentIndex);
   const { show, resources, offlineData, thumbsReady } = playback;
+  // A hand-edited or stale `page` parameter must land on an existing slide.
+  React.useEffect(() => {
+    if (!resources.length) return;
+    setCurrentIndex(index => Math.min(index, resources.length - 1));
+  }, [resources.length]);
   const offline = playback.source === "cache";
   const playbackSession = usePlaybackSessionId();
   const writeAllowedRef = React.useRef(playback.canWrite);
