@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import copy
 import logging
 import re
 
@@ -28,6 +29,8 @@ _URL_RE = re.compile(r"(?:https?://\S+|www\.\S+|\S+@\S+\.\S+)", re.IGNORECASE)
 class _Candidate:
     score: float
     text: str
+    shape: object | None = None
+    origin: str = "slide"
 
 
 def _clean_title(value: str) -> str:
@@ -144,7 +147,7 @@ def _candidates(shapes, level: str, slide_width: float, slide_height: float, *, 
             score += 5.0
         else:
             score -= min((len(text) - 40) * 0.3, 30.0)
-        result.append(_Candidate(score, text))
+        result.append(_Candidate(score, text, shape, level))
     return result
 
 
@@ -221,4 +224,344 @@ def extract_pptx_titles(pptx_path: Path) -> list[str]:
     return titles
 
 
-__all__ = ["extract_pptx_titles"]
+class TitleEditError(ValueError):
+    """The slide title cannot be rewritten automatically."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _paragraph_text(paragraph) -> str:
+    return _clean_title("".join(run.text for run in paragraph.runs) or paragraph.text)
+
+
+def _apply_title_text(title_shape, title_text: str) -> None:
+    from pptx.oxml.ns import qn
+
+    text_frame = title_shape.text_frame
+    paragraphs = list(text_frame.paragraphs)
+    if not paragraphs:
+        paragraphs = [text_frame.add_paragraph()]
+
+    keep = next((paragraph for paragraph in paragraphs if _paragraph_text(paragraph)), paragraphs[0])
+    source_run = next(
+        (run for run in keep.runs if run.text),
+        next((run for run in keep.runs), None),
+    )
+    if source_run is None:
+        source_run = next(
+            (run for paragraph in paragraphs for run in paragraph.runs if run.text),
+            None,
+        )
+    source_rpr = None
+    if source_run is not None and source_run._r.rPr is not None:
+        source_rpr = copy.deepcopy(source_run._r.rPr)
+
+    # Keep the chosen paragraph's paragraph properties, then replace its runs
+    # with one run that carries the original first-run typography.
+    for paragraph in paragraphs:
+        if paragraph._p is not keep._p:
+            paragraph._p.getparent().remove(paragraph._p)
+    for child in list(keep._p):
+        if child.tag != qn("a:pPr"):
+            keep._p.remove(child)
+
+    new_run = keep.add_run()
+    new_run.text = title_text
+    if source_rpr is not None:
+        run_rpr = new_run._r.get_or_add_rPr()
+        for name, value in source_rpr.attrib.items():
+            run_rpr.set(name, value)
+        for child in source_rpr:
+            run_rpr.append(copy.deepcopy(child))
+
+
+def replace_pptx_title(source_path: Path, target_path: Path, new_title: str) -> str:
+    """Rewrite the real title placeholder into a new file and return the old title.
+
+    Only a slide-level title placeholder is accepted. Inferred text boxes and
+    layout/master titles are deliberately rejected so an unrelated piece of
+    design text is never rewritten. The source file is never modified.
+    """
+    from pptx import Presentation
+
+    title_text = _clean_title(new_title)
+    if not title_text:
+        raise TitleEditError("empty_title", "标题不能为空")
+    if len(title_text) > MAX_TITLE_LENGTH:
+        raise TitleEditError("title_too_long", f"标题不能超过 {MAX_TITLE_LENGTH} 个字符")
+    if source_path.resolve() == target_path.resolve():
+        raise ValueError("replace_pptx_title 必须写入新文件，不能覆盖源文件")
+
+    try:
+        presentation = Presentation(str(source_path))
+    except Exception as exc:
+        raise TitleEditError("source_unavailable", "无法读取当前版本的 PPT 源文件") from exc
+    if len(presentation.slides) != 1:
+        raise TitleEditError("not_single_slide", "仅单页 PPT 支持标题联动")
+
+    slide = presentation.slides[0]
+    try:
+        title_shape = slide.shapes.title
+    except Exception:
+        title_shape = None
+    if title_shape is None or not getattr(title_shape, "has_text_frame", False):
+        raise TitleEditError("no_title_placeholder", "该页没有标准标题占位符")
+
+    old_title = _first_text(title_shape)
+    _apply_title_text(title_shape, title_text)
+    presentation.save(str(target_path))
+    return old_title
+
+
+def _insert_before_extlst(parent, element) -> None:
+    from pptx.oxml.ns import qn
+
+    ext_lst = parent.find(qn("p:extLst"))
+    if ext_lst is not None:
+        ext_lst.addprevious(element)
+    else:
+        parent.append(element)
+
+
+def _max_shape_id(element) -> int:
+    from pptx.oxml.ns import qn
+
+    ids = [
+        int(node.get("id"))
+        for node in element.iter(qn("p:cNvPr"))
+        if (node.get("id") or "").isdigit()
+    ]
+    return max(ids, default=1)
+
+
+def _sanitize_copied_placeholder(element) -> None:
+    """Drop template-only extension links and reject shapes with external parts."""
+    from pptx.oxml.ns import qn
+
+    for node in list(element.iter(qn("p:custDataLst"))):
+        node.getparent().remove(node)
+    relationship_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    for node in element.iter():
+        for attr in node.attrib:
+            if attr.startswith("{" + relationship_ns + "}"):
+                raise TitleEditError(
+                    "template_title_unsupported",
+                    "该标准模板的标题含有图片或链接，暂不支持作为标题样式",
+                )
+
+
+def _ensure_explicit_geometry(element, template_shape) -> None:
+    """Bake inherited placeholder geometry into the copied slide shape."""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+
+    left = getattr(template_shape, "left", None)
+    top = getattr(template_shape, "top", None)
+    width = getattr(template_shape, "width", None)
+    height = getattr(template_shape, "height", None)
+    if None in (left, top, width, height):
+        return
+    sp_pr = element.find(qn("p:spPr"))
+    if sp_pr is None:
+        return
+    xfrm = sp_pr.find(qn("a:xfrm"))
+    if xfrm is None:
+        xfrm = etree.Element(qn("a:xfrm"))
+        sp_pr.insert(0, xfrm)
+    off = xfrm.find(qn("a:off"))
+    if off is None:
+        off = etree.SubElement(xfrm, qn("a:off"))
+    ext = xfrm.find(qn("a:ext"))
+    if ext is None:
+        ext = etree.SubElement(xfrm, qn("a:ext"))
+    off.set("x", str(int(left)))
+    off.set("y", str(int(top)))
+    ext.set("cx", str(int(width)))
+    ext.set("cy", str(int(height)))
+
+
+def _placeholder_idx(shape) -> int | None:
+    try:
+        if not getattr(shape, "is_placeholder", False):
+            return None
+        return int(shape.placeholder_format.idx)
+    except Exception:
+        return None
+
+
+def _find_layout_title_placeholder(layout):
+    for shape in layout.shapes:
+        if _placeholder_idx(shape) == 0:
+            return shape
+    return None
+
+
+def _shape_rect(shape):
+    try:
+        left = float(shape.left or 0)
+        top = float(shape.top or 0)
+        width = float(shape.width or 0)
+        height = float(shape.height or 0)
+    except Exception:
+        return None
+    return (left, top, left + width, top + height)
+
+
+def _overlap_ratio(first, second) -> float:
+    if first is None or second is None:
+        return 0.0
+    width = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+    height = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+    intersection = width * height
+    first_area = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
+    second_area = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
+    smallest = min(first_area, second_area)
+    return intersection / smallest if smallest > 0 else 0.0
+
+
+def _remove_template_title_obstacles(slide, presentation, template_title) -> list[str]:
+    """Remove top-level old-title candidates before adding a template title.
+
+    The old title may be a plain text box, a styled auto-shape, or a text box
+    under the template's target rectangle. Group children are never removed:
+    they are usually body content and have misleading inherited geometry.
+    """
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    slide_width = float(presentation.slide_width or 0) or 1.0
+    slide_height = float(presentation.slide_height or 0) or 1.0
+    top_shapes = []
+    for shape in slide.shapes:
+        try:
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                continue
+        except Exception:
+            pass
+        if not getattr(shape, "has_text_frame", False):
+            continue
+        if getattr(shape, "has_table", False) or getattr(shape, "has_chart", False):
+            continue
+        if getattr(shape, "is_placeholder", False):
+            continue
+        top_shapes.append(shape)
+
+    selected = []
+    template_rect = _shape_rect(template_title)
+    top_tolerance = 0.0
+    if template_rect is not None:
+        top_tolerance = max(
+            (template_rect[3] - template_rect[1]) * 0.25,
+            slide_height * 0.03,
+        )
+    for shape in top_shapes:
+        rect = _shape_rect(shape)
+        if (
+            template_rect is not None
+            and rect is not None
+            and abs(rect[1] - template_rect[1]) <= top_tolerance
+            and _overlap_ratio(rect, template_rect) >= 0.35
+        ):
+            selected.append(shape)
+    candidates = _candidates(
+        top_shapes, "slide", slide_width, slide_height, skip_placeholders=False,
+    )
+    if candidates:
+        best = max(candidates, key=lambda candidate: candidate.score)
+        if best.shape is not None and all(best.shape is not shape for shape in selected):
+            selected.append(best.shape)
+
+    removed: list[str] = []
+    for shape in selected:
+        text = _first_text(shape)
+        element = getattr(shape, "_element", None)
+        if element is not None and element.getparent() is not None:
+            element.getparent().remove(element)
+        if text:
+            removed.append(text)
+    return removed
+
+
+def apply_template_title(
+    source_path: Path,
+    template_path: Path,
+    target_path: Path,
+    new_title: str,
+) -> dict[str, str]:
+    """Add a title placeholder from a standard template after removing the guessed old title.
+
+    The chosen template contributes a real slide-level title placeholder and
+    its layout-level placeholder defaults. Everything else on the source slide
+    is kept. The preview lets the user verify the visual result before iterating.
+    """
+    from pptx import Presentation
+    from pptx.oxml.ns import qn
+
+    title_text = _clean_title(new_title)
+    if not title_text:
+        raise TitleEditError("empty_title", "标题不能为空")
+    if len(title_text) > MAX_TITLE_LENGTH:
+        raise TitleEditError("title_too_long", f"标题不能超过 {MAX_TITLE_LENGTH} 个字符")
+    if source_path.resolve() == target_path.resolve():
+        raise ValueError("apply_template_title 必须写入新文件，不能覆盖源文件")
+
+    try:
+        presentation = Presentation(str(source_path))
+    except Exception as exc:
+        raise TitleEditError("source_unavailable", "无法读取当前版本的 PPT 源文件") from exc
+    if len(presentation.slides) != 1:
+        raise TitleEditError("not_single_slide", "仅单页 PPT 支持标题联动")
+    slide = presentation.slides[0]
+    if slide.shapes.title is not None:
+        raise TitleEditError("has_title_placeholder", "该页已有标准标题占位符")
+
+    try:
+        template_presentation = Presentation(str(template_path))
+    except Exception as exc:
+        raise TitleEditError("template_unreadable", "无法读取该标准模板") from exc
+    if len(template_presentation.slides) != 1:
+        raise TitleEditError("template_not_single_slide", "该标准模板不是单页模板")
+    template_slide = template_presentation.slides[0]
+    template_title = template_slide.shapes.title
+    if template_title is None or not getattr(template_title, "has_text_frame", False):
+        raise TitleEditError("template_no_title_placeholder", "该标准模板没有可用的标题占位符")
+
+    removed_titles = _remove_template_title_obstacles(slide, presentation, template_title)
+    old_title = removed_titles[0] if removed_titles else ""
+
+    slide_title_el = copy.deepcopy(template_title._element)
+    _sanitize_copied_placeholder(slide_title_el)
+    _ensure_explicit_geometry(slide_title_el, template_title)
+    slide_tree = slide.shapes._spTree
+    shape_id = next(slide_title_el.iter(qn("p:cNvPr")))
+    shape_id.set("id", str(_max_shape_id(slide_tree) + 1))
+    _insert_before_extlst(slide_tree, slide_title_el)
+
+    template_layout_title = _find_layout_title_placeholder(template_slide.slide_layout)
+    if template_layout_title is not None:
+        layout_el = copy.deepcopy(template_layout_title._element)
+        _sanitize_copied_placeholder(layout_el)
+        target_layout = slide.slide_layout
+        layout_tree = target_layout.shapes._spTree
+        for shape in list(target_layout.shapes):
+            if _placeholder_idx(shape) == 0:
+                shape._element.getparent().remove(shape._element)
+        layout_id = next(layout_el.iter(qn("p:cNvPr")))
+        layout_id.set("id", str(_max_shape_id(layout_tree) + 1))
+        _insert_before_extlst(layout_tree, layout_el)
+
+    inserted_title = slide.shapes.title
+    if inserted_title is None:
+        raise TitleEditError("template_title_unsupported", "无法从该标准模板插入标题占位符")
+    _apply_title_text(inserted_title, title_text)
+    presentation.save(str(target_path))
+    return {"old_title": old_title, "removed_title": old_title}
+
+
+__all__ = [
+    "extract_pptx_titles",
+    "replace_pptx_title",
+    "apply_template_title",
+    "TitleEditError",
+]

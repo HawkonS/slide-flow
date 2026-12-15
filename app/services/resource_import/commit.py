@@ -109,8 +109,12 @@ def _commit_resource_iteration_sync(
     user: sqlite3.Row,
     db: sqlite3.Connection,
     session: dict[str, Any],
+    *,
+    allow_title_sync: bool = False,
 ) -> dict[str, Any]:
     """Commit one reviewed import page as the next version of a resource."""
+    if session.get("purpose") == "title_sync" and not allow_title_sync:
+        raise HTTPException(400, "标题同步会话请使用专用确认接口")
     if session.get("import_target") == "templates":
         raise HTTPException(400, "模板导入任务不能用于素材迭代")
     resource = _resource_row(db, resource_id)
@@ -225,6 +229,8 @@ def _commit_resource_iteration_sync(
 def _commit_resource_import_sync(
     session_id: str, payload: dict[str, Any], user: sqlite3.Row, db: sqlite3.Connection, session: dict[str, Any],
 ) -> dict[str, Any]:
+    if session.get("purpose") == "title_sync":
+        raise HTTPException(400, "标题同步会话不能作为普通导入提交")
     if session.get("import_target") == "templates":
         raise HTTPException(400, "该导入任务应保存为标准模板")
     payload = _validate_resource_import_payload(payload, db)

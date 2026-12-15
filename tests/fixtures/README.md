@@ -81,3 +81,12 @@ the model connection create/patch payloads and serialized connections; existing
 connections default to off. When enabled, vision completion requests include
 `enable_thinking=false` so reasoning-capable providers can return the tagging
 JSON without a hidden reasoning pass. No routes were added or removed.
+
+The title-sync rename review adds POST
+`/api/resources/{resource_id}/title-sync/preview` and POST
+`/api/resources/{resource_id}/title-sync/{session_id}/commit`, plus the
+`TitleSyncPreviewPayload` model. The preview payload accepts an optional
+`template_id` to add a title placeholder from a standard template when the
+slide has none. The commit endpoint reuses the existing `MetadataPayload` and
+the resource-import session/preview stream without changing any existing route
+or model.

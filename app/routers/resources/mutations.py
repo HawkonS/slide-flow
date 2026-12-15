@@ -67,6 +67,7 @@ from app.services.resources import (
     _version_row,
 )
 from app.services.tagging import set_entity_tags
+from app.services.resource_metadata import apply_resource_metadata
 from app.services.resource_deletion import delete_resources, preview_resource_deletion
 from app.services.resource_merge import merge_resource_series
 from fastapi import APIRouter
@@ -233,48 +234,7 @@ def update_resource_metadata(
 ) -> dict[str, Any]:
     if not db.in_transaction:
         db.execute('BEGIN IMMEDIATE')
-    row = _resource_row(db, resource_id)
-    if not can_manage_resource(db, row, user):
-        raise HTTPException(403, "无管理权限")
-    subject = _validate_resource_subject(payload.subject)
-    status = _validate_resource_status(payload.status)
-    visibility_scope = _validate_scope(payload.visibility_scope)
-    management_scope = _validate_scope(payload.management_scope)
-    if visibility_scope == "partial" and not payload.visible_user_ids and not payload.visible_user_tags:
-        raise HTTPException(400, "可见范围为部分时请至少选择一位用户或一个用户标签")
-    if management_scope == "partial" and not payload.manage_user_ids and not payload.manage_user_tags:
-        raise HTTPException(400, "管理范围为部分时请至少选择一位用户或一个用户标签")
-    db.execute(
-        """
-        UPDATE resources
-        SET name = ?, subject = ?, tags = ?, status = ?, visibility_scope = ?, management_scope = ?, updated_by = ?, updated_at = ?
-        WHERE id = ?
-        """,
-        (
-            payload.name,
-            subject,
-            payload.tags,
-            status,
-            visibility_scope,
-            management_scope,
-            user["id"],
-            now_iso(),
-            resource_id,
-        ),
-    )
-    set_entity_tags(
-        db,
-        relation_table="resource_tags",
-        entity_column="resource_id",
-        entity_id=resource_id,
-        names=payload.tags,
-        cache_table="resources",
-        created_by=int(user["id"]),
-    )
-    _set_scope_users(db, "resource_visibility", resource_id, payload.visible_user_ids)
-    _set_scope_users(db, "resource_management", resource_id, payload.manage_user_ids)
-    _set_scope_tags(db, "resource_visibility_tags", resource_id, payload.visible_user_tags)
-    _set_scope_tags(db, "resource_management_tags", resource_id, payload.manage_user_tags)
+    apply_resource_metadata(db, resource_id, payload, user)
     db.commit()
     return {"resource": _serialize_resource(db, _resource_row(db, resource_id), user)}
 

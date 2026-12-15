@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
     from app.routers.resources import mutations as resource_mutations
     from app.routers.resources import queries as resource_queries
     from app.routers.resources import remarks as resource_remarks
+    from app.routers.resources import title_sync as resource_title_sync
     from app.routers.shows import catalog as show_catalog
     from app.routers.shows import downloads as show_downloads
     from app.routers.shows import remarks as show_remarks
@@ -82,7 +83,7 @@ def create_app() -> FastAPI:
     for module in (pages, config, model_connections, system, auth, user_center, users, fonts, tags, departments, download_records, notifications):
         app.include_router(module.router, prefix="/api", tags=[module.__name__.rsplit(".", 1)[-1]])
     for module in (
-        resource_import, resource_shares, show_shares, resource_queries, resource_mutations, resource_remarks, resource_files, resource_duplicates,
+        resource_import, resource_shares, show_shares, resource_queries, resource_mutations, resource_remarks, resource_files, resource_duplicates, resource_title_sync,
         templates, show_catalog, show_versions, show_remarks, show_downloads,
         ai_tagging, downloads, task_events, presentation, tasks,
         renderer_font_tasks,

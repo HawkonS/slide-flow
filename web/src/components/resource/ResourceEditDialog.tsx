@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FileText, ImageIcon } from "lucide-react";
+import { FileText, ImageIcon, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -28,13 +28,20 @@ import { FilePickerCard } from "@/components/resource/FilePickerCard";
 import { RichTextEditor } from "@/components/resource/RichTextEditor";
 import { ResourceDeletionDialog } from "@/components/resource/ResourceDeletionDialog";
 import {
+  ResourceTitleSyncPreview,
+  type TitleSyncPreviewState,
+} from "@/components/resource/ResourceTitleSyncPreview";
+import { ResourceTitleTemplatePicker } from "@/components/resource/ResourceTitleTemplatePicker";
+import {
   DEFAULT_RESOURCE_SUBJECT,
   MANAGEMENT_SCOPE_OPTIONS,
   VISIBILITY_SCOPE_OPTIONS,
 } from "@/lib/constants";
-import { api, apiUpload } from "@/lib/api";
+import { api, apiNdjson, apiUpload } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { parseTags, Resource, serializeTags } from "@/lib/types";
+import { parsePreviewRenderEvent } from "@/lib/resourceImportStream";
+import { parseTags, Resource, serializeTags, type TemplateItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export interface ResourceEditDialogProps {
   open: boolean;
@@ -102,6 +109,50 @@ function defaultForm(resource: Resource | null): FormState {
   };
 }
 
+type TitleSyncPreviewResponse =
+  | {
+      supported: true;
+      session_id: string;
+      old_title: string;
+      new_title: string;
+      base_version_no: number;
+      template_id?: number | null;
+      template_name?: string | null;
+      removed_title?: string | null;
+    }
+  | {
+      supported: false;
+      reason: string;
+      message?: string;
+    };
+
+interface TitleTemplatePickerState {
+  newTitle: string;
+  templates: TemplateItem[] | null;
+  loading: boolean;
+  error: string | null;
+  selectingTemplateId: number | null;
+}
+
+function metadataFromForm(form: FormState) {
+  return {
+    name: form.name.trim(),
+    subject: form.subject.trim() || DEFAULT_RESOURCE_SUBJECT,
+    tags: serializeTags(form.tagList),
+    status: form.status,
+    visibility_scope: form.visibility_scope,
+    management_scope: form.management_scope,
+    visible_user_ids:
+      form.visibility_scope === "partial" ? form.visible_user_ids : [],
+    visible_user_tags:
+      form.visibility_scope === "partial" ? form.visible_user_tags : [],
+    manage_user_ids:
+      form.management_scope === "partial" ? form.manage_user_ids : [],
+    manage_user_tags:
+      form.management_scope === "partial" ? form.manage_user_tags : [],
+  };
+}
+
 export function ResourceEditDialog({
   open,
   onOpenChange,
@@ -114,10 +165,62 @@ export function ResourceEditDialog({
   const [deletionMode, setDeletionMode] = React.useState<"delete" | "rollback">("delete");
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const [titleSync, setTitleSync] = React.useState<TitleSyncPreviewState | null>(null);
+  const [titleTemplatePicker, setTitleTemplatePicker] = React.useState<TitleTemplatePickerState | null>(null);
+  const [titleSyncChecking, setTitleSyncChecking] = React.useState(false);
+  const [titleSaving, setTitleSaving] = React.useState<"iterate" | null>(null);
+  const titleSyncSessionRef = React.useRef<string | null>(null);
+  const titleSyncAbortRef = React.useRef<AbortController | null>(null);
+  const titleSyncRequestRef = React.useRef(0);
+  const saveIntentRef = React.useRef<"normal" | "only-name" | "fallback">("normal");
 
   React.useEffect(() => {
     if (open) setForm(defaultForm(resource));
   }, [open, resource]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setTitleSync(null);
+    setTitleTemplatePicker(null);
+    setTitleSyncChecking(false);
+    setTitleSaving(null);
+    titleSyncRequestRef.current += 1;
+    return () => {
+      titleSyncRequestRef.current += 1;
+      titleSyncAbortRef.current?.abort();
+      titleSyncAbortRef.current = null;
+      const sessionId = titleSyncSessionRef.current;
+      titleSyncSessionRef.current = null;
+      if (sessionId) {
+        void api(`/api/resource-import/${sessionId}`, { method: "DELETE" }).catch(() => undefined);
+      }
+    };
+  }, [open, resource?.id]);
+
+  const closeDialog = () => {
+    titleSyncRequestRef.current += 1;
+    titleSyncAbortRef.current?.abort();
+    titleSyncAbortRef.current = null;
+    setTitleSync(null);
+    setTitleTemplatePicker(null);
+    setTitleSyncChecking(false);
+    onOpenChange(false);
+  };
+
+  const saveCommonRemarkIfNeeded = async () => {
+    if (!resource) return;
+    const originalRemark = resource.current?.common_remark_html ?? "";
+    const remarkChanged = form.common_remark_html !== originalRemark;
+    if (remarkChanged || form.common_remark_apply_scope === "all") {
+      await api(`/api/resources/${resource.id}/common-remark`, {
+        method: "POST",
+        json: {
+          content_html: form.common_remark_html,
+          apply_scope: form.common_remark_apply_scope,
+        },
+      });
+    }
+  };
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -149,54 +252,356 @@ export function ResourceEditDialog({
       // 编辑：先更新元数据
       await api(`/api/resources/${resource!.id}/metadata`, {
         method: "PUT",
-        json: {
-          name: form.name.trim(),
-          subject: form.subject.trim() || DEFAULT_RESOURCE_SUBJECT,
-          tags: serializeTags(form.tagList),
-          status: form.status,
-          visibility_scope: form.visibility_scope,
-          management_scope: form.management_scope,
-          visible_user_ids:
-            form.visibility_scope === "partial" ? form.visible_user_ids : [],
-          visible_user_tags:
-            form.visibility_scope === "partial" ? form.visible_user_tags : [],
-          manage_user_ids:
-            form.management_scope === "partial" ? form.manage_user_ids : [],
-          manage_user_tags:
-            form.management_scope === "partial" ? form.manage_user_tags : [],
-        },
+        json: metadataFromForm(form),
       });
 
       // 通用备注有变动或选中「更新所有版本」时，同步写入
-      const originalRemark = resource!.current?.common_remark_html ?? "";
-      const remarkChanged = form.common_remark_html !== originalRemark;
-      if (remarkChanged || form.common_remark_apply_scope === "all") {
-        await api(`/api/resources/${resource!.id}/common-remark`, {
-          method: "POST",
-          json: {
-            content_html: form.common_remark_html,
-            apply_scope: form.common_remark_apply_scope,
-          },
-        });
-      }
+      await saveCommonRemarkIfNeeded();
 
       return { ok: true };
     },
     onSuccess: () => {
-      toast.success(isCreate ? "资源已创建" : "资源信息已更新");
+      if (isCreate) toast.success("资源已创建");
+      else if (saveIntentRef.current === "only-name") toast.success("已仅修改资源名称，页面标题未同步");
+      else if (saveIntentRef.current === "fallback") toast.success("资源已保存；页面标题未同步");
+      else toast.success("资源信息已更新");
       queryClient.invalidateQueries({ queryKey: ["resources"] });
-      onOpenChange(false);
+      closeDialog();
     },
     onError: (err: Error) => {
       toast.error(err.message || "提交失败");
     },
   });
 
+  const renderTitleSyncPreview = async (sessionId: string) => {
+    titleSyncAbortRef.current?.abort();
+    const controller = new AbortController();
+    titleSyncAbortRef.current = controller;
+    setTitleSync((previous) =>
+      previous && previous.sessionId === sessionId
+        ? {
+            ...previous,
+            status: "rendering",
+            previewUrl: null,
+            previewLoaded: false,
+            error: null,
+            message: "正在提交后台图片渲染任务…",
+          }
+        : previous,
+    );
+    let completed = false;
+    let receivedPreviewUrl = false;
+    try {
+      const result = await apiNdjson<unknown, { preview_status?: string; preview_count?: number }>(
+        `/api/resource-import/${sessionId}/previews`,
+        (raw) => {
+          const event = parsePreviewRenderEvent(raw, sessionId, 1, window.location.origin);
+          if (event.type === "page") {
+            receivedPreviewUrl = true;
+            setTitleSync((previous) =>
+              previous && previous.sessionId === sessionId
+                ? { ...previous, previewUrl: event.preview_url, previewLoaded: false, error: null }
+                : previous,
+            );
+          } else if (event.type === "completed") {
+            completed = true;
+          } else if (event.type === "error") {
+            throw new Error(event.message);
+          } else if (event.message) {
+            const message = event.message;
+            setTitleSync((previous) =>
+              previous && previous.sessionId === sessionId ? { ...previous, message } : previous,
+            );
+          }
+        },
+        { method: "POST", signal: controller.signal },
+      );
+      if (!completed || !receivedPreviewUrl) throw new Error("图片渲染结果不完整，请重试");
+      if (!controller.signal.aborted) {
+        setTitleSync((previous) =>
+          previous && previous.sessionId === sessionId
+            ? { ...previous, status: "ready", message: "高清图片已生成，请核对新标题", error: null }
+            : previous,
+        );
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setTitleSync((previous) =>
+          previous && previous.sessionId === sessionId
+            ? {
+                ...previous,
+                status: "error",
+                previewLoaded: false,
+                error: (error as Error).message || "图片渲染失败，请重试",
+                message: "后台图片渲染未完成",
+              }
+            : previous,
+        );
+      }
+    } finally {
+      if (titleSyncAbortRef.current === controller) titleSyncAbortRef.current = null;
+    }
+  };
+
+  const loadTitleTemplates = async (requestId: number) => {
+    setTitleTemplatePicker((previous) => (previous ? { ...previous, loading: true, error: null } : previous));
+    try {
+      const result = await api<{ items: TemplateItem[] }>("/api/templates", { params: { page_size: 500 } });
+      if (requestId !== titleSyncRequestRef.current) return;
+      setTitleTemplatePicker((previous) =>
+        previous
+          ? { ...previous, templates: result.items || [], loading: false, error: null }
+          : previous,
+      );
+    } catch (error) {
+      if (requestId !== titleSyncRequestRef.current) return;
+      setTitleTemplatePicker((previous) =>
+        previous
+          ? {
+              ...previous,
+              templates: previous.templates ?? [],
+              loading: false,
+              error: (error as Error).message || "标准模板加载失败",
+            }
+          : previous,
+      );
+    }
+  };
+
+  const startTitleSyncPreview = async (name: string) => {
+    if (!resource) return;
+    const requestId = ++titleSyncRequestRef.current;
+    setTitleSyncChecking(true);
+    try {
+      const result = await api<TitleSyncPreviewResponse>(
+        `/api/resources/${resource.id}/title-sync/preview`,
+        { method: "POST", json: { name } },
+      );
+      if (requestId !== titleSyncRequestRef.current) {
+        if (result.supported) {
+          void api(`/api/resource-import/${result.session_id}`, { method: "DELETE" }).catch(() => undefined);
+        }
+        return;
+      }
+      setTitleSyncChecking(false);
+      if (!result.supported) {
+        if (result.reason === "no_title_placeholder") {
+          setTitleTemplatePicker({
+            newTitle: name,
+            templates: null,
+            loading: true,
+            error: null,
+            selectingTemplateId: null,
+          });
+          void loadTitleTemplates(requestId);
+          return;
+        }
+        toast.info(
+          result.message
+            || (result.reason === "already_matches"
+              ? "页面标题已经是该名称，仅保存资源名称"
+              : "该页暂不支持标题联动，已仅修改资源名称"),
+        );
+        saveIntentRef.current = "fallback";
+        mutation.mutate();
+        return;
+      }
+      titleSyncSessionRef.current = result.session_id;
+      setTitleSync({
+        sessionId: result.session_id,
+        oldTitle: result.old_title,
+        newTitle: result.new_title,
+        baseVersionNo: result.base_version_no,
+        status: "rendering",
+        previewUrl: null,
+        previewLoaded: false,
+        message: "正在提交后台图片渲染任务…",
+        error: null,
+        templateId: result.template_id ?? null,
+        templateName: result.template_name ?? null,
+        removedTitle: result.removed_title ?? null,
+      });
+      void renderTitleSyncPreview(result.session_id);
+    } catch (error) {
+      if (requestId !== titleSyncRequestRef.current) return;
+      setTitleSyncChecking(false);
+      toast.error((error as Error).message || "生成标题预览失败，请重试");
+    }
+  };
+
+  const startTemplateTitlePreview = async (template: TemplateItem) => {
+    if (
+      !resource
+      || !titleTemplatePicker
+      || titleSyncChecking
+      || mutation.isPending
+      || titleSaving
+    ) return;
+    const name = titleTemplatePicker.newTitle;
+    const requestId = ++titleSyncRequestRef.current;
+    setTitleTemplatePicker((previous) =>
+      previous ? { ...previous, selectingTemplateId: template.id, error: null } : previous,
+    );
+    try {
+      const result = await api<TitleSyncPreviewResponse>(
+        `/api/resources/${resource.id}/title-sync/preview`,
+        { method: "POST", json: { name, template_id: template.id } },
+      );
+      if (requestId !== titleSyncRequestRef.current) {
+        if (result.supported) {
+          void api(`/api/resource-import/${result.session_id}`, { method: "DELETE" }).catch(() => undefined);
+        }
+        return;
+      }
+      if (!result.supported) {
+        setTitleTemplatePicker((previous) =>
+          previous
+            ? {
+                ...previous,
+                selectingTemplateId: null,
+                error: result.message || "该标准模板暂不可用，请换一个",
+              }
+            : previous,
+        );
+        return;
+      }
+      titleSyncSessionRef.current = result.session_id;
+      setTitleTemplatePicker((previous) =>
+        previous ? { ...previous, selectingTemplateId: null, error: null } : previous,
+      );
+      setTitleSync({
+        sessionId: result.session_id,
+        oldTitle: result.old_title,
+        newTitle: result.new_title,
+        baseVersionNo: result.base_version_no,
+        status: "rendering",
+        previewUrl: null,
+        previewLoaded: false,
+        message: "正在提交后台图片渲染任务…",
+        error: null,
+        templateId: result.template_id ?? template.id,
+        templateName: result.template_name ?? template.name,
+        removedTitle: result.removed_title ?? null,
+      });
+      void renderTitleSyncPreview(result.session_id);
+    } catch (error) {
+      if (requestId !== titleSyncRequestRef.current) return;
+      setTitleTemplatePicker((previous) =>
+        previous
+          ? {
+              ...previous,
+              selectingTemplateId: null,
+              error: (error as Error).message || "生成模板标题预览失败，请重试",
+            }
+          : previous,
+      );
+    }
+  };
+
+  const retryLoadTitleTemplates = () => {
+    if (!titleTemplatePicker) return;
+    const requestId = ++titleSyncRequestRef.current;
+    void loadTitleTemplates(requestId);
+  };
+
+  const resetTitleSyncPreview = () => {
+    titleSyncRequestRef.current += 1;
+    titleSyncAbortRef.current?.abort();
+    titleSyncAbortRef.current = null;
+    const sessionId = titleSyncSessionRef.current;
+    titleSyncSessionRef.current = null;
+    if (sessionId) {
+      void api(`/api/resource-import/${sessionId}`, { method: "DELETE" }).catch(() => undefined);
+    }
+    setTitleSyncChecking(false);
+    setTitleSync(null);
+  };
+
+  const saveOnlyName = () => {
+    if (mutation.isPending || titleSaving) return;
+    saveIntentRef.current = "only-name";
+    mutation.mutate();
+  };
+
+  const commitTitleSync = async () => {
+    if (
+      !resource
+      || !titleSync
+      || titleSync.status !== "ready"
+      || !titleSync.previewLoaded
+      || titleSaving
+      || mutation.isPending
+    ) return;
+    setTitleSaving("iterate");
+    try {
+      const result = await api<{ version_no: number; resource_id: number }>(
+        `/api/resources/${resource.id}/title-sync/${titleSync.sessionId}/commit`,
+        { method: "POST", json: metadataFromForm(form) },
+      );
+      let remarkError: string | null = null;
+      try {
+        await saveCommonRemarkIfNeeded();
+      } catch (error) {
+        remarkError = (error as Error).message || "未知错误";
+      }
+      toast.success(`标题已同步，v${result.version_no} 已创建`);
+      if (remarkError) toast.error(`新版本已创建，但通用备注保存失败：${remarkError}`);
+      await queryClient.invalidateQueries({ queryKey: ["resources"] });
+      titleSyncSessionRef.current = null;
+      closeDialog();
+    } catch (error) {
+      toast.error((error as Error).message || "标题同步迭代失败");
+    } finally {
+      setTitleSaving(null);
+    }
+  };
+
+  const handlePreviewLoaded = () => {
+    setTitleSync((previous) => (previous ? { ...previous, previewLoaded: true } : previous));
+  };
+  const handlePreviewError = () => {
+    setTitleSync((previous) =>
+      previous
+        ? { ...previous, status: "error", previewLoaded: false, error: "确认图加载失败，请重新生成" }
+        : previous,
+    );
+  };
+  const retryTitleSyncPreview = () => {
+    if (titleSync) void renderTitleSyncPreview(titleSync.sessionId);
+  };
+
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      onOpenChange(true);
+      return;
+    }
+    if (mutation.isPending || titleSaving) {
+      toast.info(titleSaving === "iterate" ? "正在保存新版本，请稍候" : "正在保存，请稍候");
+      return;
+    }
+    closeDialog();
+  };
+
+  const changeTitleTemplate = () => {
+    if (mutation.isPending || titleSaving) return;
+    resetTitleSyncPreview();
+    setTitleTemplatePicker((previous) =>
+      previous ? { ...previous, error: null, selectingTemplateId: null } : previous,
+    );
+  };
+
+  const returnToEdit = () => {
+    if (mutation.isPending || titleSaving) return;
+    resetTitleSyncPreview();
+    setTitleTemplatePicker(null);
+  };
+
   const handleRollback = () => { setDeletionMode("rollback"); setDeletionOpen(true); };
   const handleDelete = () => { setDeletionMode("delete"); setDeletionOpen(true); };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (titleSyncChecking || mutation.isPending || titleSaving) return;
     if (!form.name.trim()) {
       toast.error("请填写资源名称");
       return;
@@ -225,23 +630,68 @@ export function ResourceEditDialog({
       toast.error("请选择管理范围");
       return;
     }
+    const nextName = form.name.trim();
+    if (!isCreate && resource && nextName !== resource.name) {
+      void startTitleSyncPreview(nextName);
+      return;
+    }
+    saveIntentRef.current = "normal";
     mutation.mutate();
   };
 
   const ownerId = resource?.owner_id ?? user?.id;
   return (
     <>
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col overflow-hidden">
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+      <DialogContent
+        className={cn(
+          "flex max-h-[90vh] flex-col overflow-hidden",
+          titleSync || titleTemplatePicker ? "max-w-4xl" : "max-w-3xl",
+        )}
+      >
         <DialogHeader>
-          <DialogTitle>{isCreate ? "资源导入" : "编辑信息"}</DialogTitle>
+          <DialogTitle>
+            {isCreate ? "资源导入" : titleSync ? "同步页面标题" : titleTemplatePicker ? "选择标题模板" : "编辑信息"}
+          </DialogTitle>
           <DialogDescription>
             {isCreate
               ? "上传 PPT 与预览图，并补充资源的元数据、访问范围与通用备注"
-              : "修改资源的元数据与访问范围"}
+              : titleSync
+                ? "已为当前版本生成新标题的临时预览，请确认是否迭代为新版本"
+                : titleTemplatePicker
+                  ? "当前页没有标准标题占位符，请选择标准模板的标题样式生成预览"
+                  : "修改资源的元数据与访问范围"}
           </DialogDescription>
         </DialogHeader>
 
+        {titleSync ? (
+          <ResourceTitleSyncPreview
+            state={titleSync}
+            oldPreviewUrl={resource?.current?.original_preview_url ?? resource?.current?.preview_url ?? null}
+            nextVersionNo={(resource?.current?.version_no ?? resource?.current_version ?? 1) + 1}
+            saving={titleSaving ?? (mutation.isPending ? "only-name" : null)}
+            onPreviewLoad={handlePreviewLoaded}
+            onPreviewError={handlePreviewError}
+            onRetry={retryTitleSyncPreview}
+            onBack={returnToEdit}
+            onSaveOnly={saveOnlyName}
+            onCommit={() => void commitTitleSync()}
+            onChangeTemplate={titleSync.templateId != null ? changeTitleTemplate : undefined}
+          />
+        ) : titleTemplatePicker ? (
+          <ResourceTitleTemplatePicker
+            newTitle={titleTemplatePicker.newTitle}
+            templates={titleTemplatePicker.templates}
+            loading={titleTemplatePicker.loading}
+            error={titleTemplatePicker.error}
+            selectingTemplateId={titleTemplatePicker.selectingTemplateId}
+            saving={mutation.isPending ? "only-name" : null}
+            onSelect={(template) => void startTemplateTitlePreview(template)}
+            onRetryLoad={retryLoadTitleTemplates}
+            onBack={returnToEdit}
+            onSaveOnly={saveOnlyName}
+          />
+        ) : (
         <form onSubmit={handleSubmit} className="grid min-h-0 flex-1 gap-4 overflow-y-auto px-0.5 pb-1">
           {/* 创建模式：文件上传放在最上方 */}
           {isCreate && (
@@ -280,6 +730,11 @@ export function ResourceEditDialog({
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               required
             />
+            {!isCreate && (
+              <p className="text-xs leading-5 text-muted-foreground">
+                修改名称并保存后，会先生成包含新标题的预览图，再让你选择是否迭代为新版本。
+              </p>
+            )}
           </div>
 
           {/* 主体 + 状态 */}
@@ -467,20 +922,24 @@ export function ResourceEditDialog({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => onOpenChange(false)}
-                disabled={deletionOpen}
+                onClick={() => handleDialogOpenChange(false)}
+                disabled={deletionOpen || mutation.isPending || titleSaving !== null}
               >
                 取消
               </Button>
               <Button
                 type="submit"
-                disabled={mutation.isPending || deletionOpen}
+                disabled={mutation.isPending || deletionOpen || titleSyncChecking || titleSaving !== null}
               >
-                {mutation.isPending ? "提交中…" : isCreate ? "创建" : "保存"}
+                {(titleSyncChecking || mutation.isPending) && (
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                )}
+                {titleSyncChecking ? "正在生成预览…" : mutation.isPending ? "提交中…" : isCreate ? "创建" : "保存"}
               </Button>
             </div>
           </DialogFooter>
         </form>
+        )}
       </DialogContent>
     </Dialog>
 

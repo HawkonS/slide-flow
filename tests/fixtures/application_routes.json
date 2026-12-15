@@ -1332,6 +1332,22 @@
     ]
   },
   {
+    "path": "/api/resources/{resource_id}/title-sync/preview",
+    "name": "preview_resource_title_sync",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resources/{resource_id}/title-sync/{session_id}/commit",
+    "name": "commit_resource_title_sync",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/admin/templates/{template_id}",
     "name": "delete_template",
     "kind": "http",

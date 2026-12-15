@@ -46,6 +46,11 @@ class MetadataPayload(ApiPayload):
     manage_user_tags: list[str] = Field(default_factory=list)
 
 
+class TitleSyncPreviewPayload(ApiPayload):
+    name: str
+    template_id: int | None = Field(default=None, gt=0)
+
+
 class ShareLinkPayload(ApiPayload):
     """分享链接有效期；原始令牌只在创建响应中返回一次。"""
 

@@ -387,6 +387,8 @@ async def replace_resource_import_fonts(
 ) -> dict[str, Any]:
     if "commit_result" in session:
         raise HTTPException(410, "导入会话已提交，请勿重复处理")
+    if session.get("purpose") == "title_sync":
+        raise HTTPException(400, "标题同步会话不支持替换字体")
     known_aliases = known_font_aliases(db)
     replacements = _validate_resource_import_replacements(session, replacements, known_aliases)
     source_path = _resource_import_file(session, session.get("source_path"))
