@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 API_KEY_MASK = "********"
 _MODEL_NAME_RE = re.compile(r"^[^\x00\r\n]{1,200}$")
+_CHAT_MAX_TOKENS = 4096
+_CHAT_MAX_TOKENS_RETRY = 8192
 
 
 class ModelConnectionError(RuntimeError):
@@ -116,25 +118,11 @@ def list_remote_models(base_url: str, api_key: str) -> list[dict[str, Any]]:
     return models
 
 
-def call_chat_completion(
+def _post_chat_completion(
     base_url: str,
     api_key: str,
-    model: str,
-    image_data_url: str,
-    prompt: str,
-) -> str:
-    body = {
-        "model": model,
-        "temperature": 0,
-        "max_tokens": 500,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-            ],
-        }],
-    }
+    body: dict[str, Any],
+) -> dict[str, Any]:
     try:
         response = httpx.post(
             _endpoint(base_url, "/chat/completions"),
@@ -155,16 +143,67 @@ def call_chat_completion(
         raise ModelConnectionError(f"模型标注请求失败（HTTP {response.status_code}）")
     try:
         payload = response.json()
-        content = payload["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        choices = payload["choices"]
+    except (KeyError, TypeError, ValueError) as exc:
         raise ModelConnectionError("模型服务返回中缺少有效结果") from exc
+    if not isinstance(choices, list) or not choices:
+        raise ModelConnectionError("模型服务返回中缺少有效结果")
+    return payload
+
+
+def _chat_completion_content(payload: dict[str, Any]) -> tuple[str, str | None]:
+    try:
+        choice = payload["choices"][0]
+        content = choice["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ModelConnectionError("模型服务返回中缺少有效结果") from exc
+    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
     if isinstance(content, list):
         content = "".join(
             str(item.get("text") or "") for item in content if isinstance(item, dict)
         )
     if not isinstance(content, str) or not content.strip():
+        return "", finish_reason
+    return content.strip(), finish_reason
+
+
+def call_chat_completion(
+    base_url: str,
+    api_key: str,
+    model: str,
+    image_data_url: str,
+    prompt: str,
+) -> str:
+    max_tokens = _CHAT_MAX_TOKENS
+    while True:
+        body = {
+            "model": model,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ],
+            }],
+        }
+        payload = _post_chat_completion(base_url, api_key, body)
+        content, finish_reason = _chat_completion_content(payload)
+        if content:
+            return content
+        if finish_reason == "length" and max_tokens < _CHAT_MAX_TOKENS_RETRY:
+            # Reasoning models can spend the whole completion budget on
+            # reasoning_content and finish with no answer text at all.
+            logger.info(
+                "Vision model %s exhausted max_tokens=%s before returning content; retrying with %s",
+                model,
+                max_tokens,
+                _CHAT_MAX_TOKENS_RETRY,
+            )
+            max_tokens = _CHAT_MAX_TOKENS_RETRY
+            continue
         raise ModelConnectionError("模型服务返回了空结果")
-    return content.strip()
 
 
 def connection_row(db: sqlite3.Connection, connection_id: int) -> sqlite3.Row:
