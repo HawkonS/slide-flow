@@ -12,6 +12,8 @@ const js = ts.transpileModule(source.replaceAll('import.meta.env', '({})'), {
 
 function harness() {
   const sockets = [], downloads = [], statusCalls = [], notices = [], timers = new Map(), storage = new Map();
+  const listeners = new Map();
+  let online = true;
   let nextTimer = 0;
   let statusResolver = async () => ({ status: 'pending', progress: 0, message: '' });
   let downloadImpl = async () => {};
@@ -39,7 +41,17 @@ function harness() {
         return id;
       },
       clearTimeout: id => timers.delete(id),
+      addEventListener: (type, callback) => {
+        const entries = listeners.get(type) ?? [];
+        entries.push(callback);
+        listeners.set(type, entries);
+      },
+      removeEventListener: (type, callback) => {
+        const entries = listeners.get(type) ?? [];
+        listeners.set(type, entries.filter(entry => entry !== callback));
+      },
     },
+    navigator: { get onLine() { return online; } },
     require: name => {
       if (name === 'zustand') return { create };
       if (name === 'sonner') return { toast: Object.fromEntries(['success', 'error', 'warning'].map(
@@ -62,6 +74,10 @@ function harness() {
     store: exports.useDownloadManager, sockets, downloads, statusCalls, notices, timers, storage,
     setStatusResolver: resolver => { statusResolver = resolver; },
     setDownloadImpl: impl => { downloadImpl = impl; },
+    setOnline: value => {
+      online = value;
+      for (const callback of listeners.get(value ? 'online' : 'offline') ?? []) callback();
+    },
   };
 }
 
@@ -241,25 +257,123 @@ test('late progress cannot downgrade a terminal snapshot', async () => {
   assert.equal(downloads.length, 1);
 });
 
-test('a failed status lookup warns without inventing a generation failure and recovers', async () => {
+test('a transient status lookup warns, backs off, and recovers without inventing a failure', async () => {
   const h = harness();
   const { store, sockets, downloads } = h;
   store.getState().connect('alice:1:session-a');
   sockets[0].open();
   store.getState().addTask(8, 'Deck', 'a');
-  // A mixed-version deployment can briefly answer 404 before its workers load
-  // the new snapshot route. That says nothing about the already-created task.
-  h.setStatusResolver(async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); });
+  h.setStatusResolver(async () => { throw new TypeError('Failed to fetch'); });
   await runTimersAt(h, 2500);
+  assert.equal(h.statusCalls.length, 1);
   assert.equal(store.getState().tasks.get(8).status, 'pending');
   assert.match(store.getState().tasks.get(8).statusWarning, /无法核对生成进度/);
   assert.equal(downloads.length, 0);
+  assert.equal(timersAt(h, 2500).length, 0, 'a failed lookup must not keep the 2.5s cadence');
+  assert.equal(timersAt(h, 5000).length, 1, 'the next lookup is backed off');
+
+  await runTimersAt(h, 5000);
+  assert.equal(h.statusCalls.length, 2);
+  assert.equal(store.getState().tasks.get(8).status, 'pending');
+  assert.equal(timersAt(h, 10000).length, 1, 'repeated transient failures keep backing off');
+
   h.setStatusResolver(async () => ({ status: 'completed', progress: 100, message: '', file_name: 'finished.pdf' }));
-  await runTimersAt(h, 2500);
+  await runTimersAt(h, 10000);
   assert.equal(store.getState().tasks.get(8).status, 'completed');
   assert.equal(store.getState().tasks.get(8).statusWarning, undefined);
   assert.equal(downloads.length, 1);
-  assert.equal(timersAt(h, 2500).length, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a 404 status lookup stops polling without turning the task into a failure', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(9, 'Deck', 'a');
+  h.setStatusResolver(async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); });
+  await runTimersAt(h, 2500);
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(store.getState().tasks.get(9).status, 'pending');
+  assert.match(store.getState().tasks.get(9).statusWarning, /无法核对生成进度/);
+  assert.equal(h.timers.size, 0, 'a permanent lookup error must stop the poll loop');
+  assert.equal(downloads.length, 0);
+
+  // A real terminal socket event can still complete a task whose status route
+  // is unavailable, without restarting status polling.
+  sockets[0].message(completed(9, { file_name: 'finished.pdf' }));
+  await tick();
+  assert.equal(store.getState().tasks.get(9).status, 'completed');
+  assert.equal(store.getState().tasks.get(9).statusWarning, undefined);
+  assert.equal(downloads.length, 1);
+  assert.equal(h.timers.size, 0);
+});
+
+test('pending and processing cancellations are applied and stop polling', async () => {
+  const h = harness();
+  const { store, sockets, downloads, notices } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+
+  // Pending cancellation only observable through the status snapshot.
+  store.getState().addTask(11, 'Deck', 'a');
+  h.setStatusResolver(async id => id === 11
+    ? { status: 'cancelled', progress: 0, message: '任务已取消' }
+    : { status: 'completed', progress: 100, message: '', file_name: 'other.pdf' });
+  await runTimersAt(h, 2500);
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(store.getState().tasks.get(11).status, 'cancelled');
+  assert.equal(store.getState().tasks.get(11).message, '任务已取消');
+  assert.equal(h.timers.size, 0, 'a cancelled task is terminal and must not be polled again');
+  assert.equal(downloads.length, 0);
+
+  // Processing -> cancelled through a socket progress event.
+  store.getState().addTask(12, 'Deck', 'b');
+  sockets[0].message({ type: 'download_progress', task_id: 12, status: 'processing', progress: 30, message: '正在生成文件...' });
+  assert.equal(store.getState().tasks.get(12).status, 'processing');
+  sockets[0].message({ type: 'download_progress', task_id: 12, status: 'cancelled', progress: 30, message: '任务已取消' });
+  await tick();
+  assert.equal(store.getState().tasks.get(12).status, 'cancelled', 'cancelled must not be dropped by the no-regression rank');
+  assert.equal(h.timers.size, 0);
+  assert.equal(downloads.length, 0);
+  assert.equal(notices.filter(notice => notice.type === 'success').length, 0, 'a cancelled task creates no completed notice');
+
+  // Late processing/completed events must not revive a cancelled task.
+  sockets[0].message({ type: 'download_progress', task_id: 12, status: 'processing', progress: 70, message: 'late' });
+  sockets[0].message(completed(12, { file_name: 'late.pdf' }));
+  await tick();
+  assert.equal(store.getState().tasks.get(12).status, 'cancelled');
+  assert.equal(downloads.length, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test('going offline during an in-flight status lookup does not restart polling', async () => {
+  const h = harness();
+  const { store, sockets, downloads } = h;
+  store.getState().connect('alice:1:session-a');
+  sockets[0].open();
+  store.getState().addTask(13, 'Deck', 'a');
+  let rejectLookup;
+  h.setStatusResolver(() => new Promise((_, reject) => { rejectLookup = reject; }));
+  await runTimersAt(h, 2500);
+  assert.equal(h.statusCalls.length, 1);
+
+  h.setOnline(false);
+  rejectLookup(new TypeError('Failed to fetch'));
+  await tick();
+  assert.equal(store.getState().tasks.get(13).status, 'pending');
+  assert.match(store.getState().tasks.get(13).statusWarning, /无法核对生成进度/);
+  assert.equal(h.timers.size, 0, 'the in-flight finally must see offline and not schedule a retry');
+  assert.equal(downloads.length, 0);
+
+  h.setStatusResolver(async () => ({ status: 'completed', progress: 100, message: '', file_name: 'back-online.pdf' }));
+  h.setOnline(true);
+  assert.equal(timersAt(h, 2500).length, 1, 'coming back online resumes active task polling');
+  await runTimersAt(h, 2500);
+  assert.equal(store.getState().tasks.get(13).status, 'completed');
+  assert.equal(store.getState().tasks.get(13).statusWarning, undefined);
+  assert.equal(downloads.length, 1);
+  assert.equal(h.timers.size, 0);
 });
 
 test('a file transfer is single-flight, retry does not create work, and failure can be retried', async () => {

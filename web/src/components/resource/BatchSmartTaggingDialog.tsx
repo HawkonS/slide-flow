@@ -35,6 +35,7 @@ interface ItemState {
   status: "idle" | "starting" | "processing" | "failed" | "applied";
   selected: string[];
   tags?: string[];
+  tagsEdited?: boolean;
   error?: string;
 }
 
@@ -137,10 +138,24 @@ export function BatchSmartTaggingDialog({ open, onOpenChange, resourceIds, resou
   const isApplied = activeState.status === "applied" || task?.result_data?.tags_applied === true;
 
   const applyMutation = useMutation({
-    mutationFn: () => api(`/api/ai-tagging/tasks/${activeState.taskId}/apply`, {
-      method: "POST",
-      json: { tags: activeState.selected, final_tags: Array.from(new Set([...existingTags, ...activeState.selected])) },
-    }),
+    mutationFn: () => {
+      // Without edits to existing tags, submit only the selected suggestions.
+      // The server merges them into the resource's current tags, preserving
+      // labels another user added while the model was running.
+      const json = activeState.tagsEdited
+        ? {
+            tags: activeState.selected,
+            final_tags: Array.from(new Set([
+              ...(activeState.tags ?? []),
+              ...activeState.selected,
+            ])),
+          }
+        : { tags: activeState.selected };
+      return api(`/api/ai-tagging/tasks/${activeState.taskId}/apply`, {
+        method: "POST",
+        json,
+      });
+    },
     onSuccess: () => {
       if (activeId) setItems((current) => ({ ...current, [activeId]: { ...(current[activeId] ?? EMPTY_ITEM), status: "applied" } }));
       void queryClient.invalidateQueries({ queryKey: ["resources"] });
@@ -172,6 +187,7 @@ export function BatchSmartTaggingDialog({ open, onOpenChange, resourceIds, resou
       [activeId]: {
         ...(current[activeId] ?? EMPTY_ITEM),
         tags: Array.from(new Set(tags)),
+        tagsEdited: true,
         selected: (current[activeId] ?? EMPTY_ITEM).selected.filter((tag) => existingTags.includes(tag) ? tags.includes(tag) : true),
       },
     }));

@@ -23,6 +23,8 @@ const show = {
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1sAAAAASUVORK5CYII=', 'base64');
 let browser, server, origin;
 let creates = [], fileRequests = 0, statusRequests = 0;
+let downloadScenario = 'recover';
+let nextTaskId = 1;
 
 function json(res, data, status = 200, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
@@ -46,24 +48,37 @@ async function handle(req, res) {
     if (p === '/api/shows/1/versions') return json(res, { versions: [{ ...show, resource_count: 1 }], current_version_no: 1 });
     if (p === '/api/downloads/create' && req.method === 'POST') {
       creates.push(JSON.parse(bodyText));
+      const taskId = nextTaskId++;
       await new Promise(resolve => setTimeout(resolve, 350));
       return json(res, {
-        task_id: 1, track_code: 'clean1', message: 'created', reused: false,
+        task_id: taskId, track_code: `clean${taskId}`, message: 'created', reused: false,
         task: { status: 'pending', progress: 0, message: '已提交，等待处理…' },
       });
     }
-    if (p === '/api/downloads/1/status') {
+    const statusMatch = p.match(/^\/api\/downloads\/(\d+)\/status$/);
+    if (statusMatch) {
+      const taskId = Number(statusMatch[1]);
       statusRequests += 1;
-      if (statusRequests === 1) return json(res, { detail: 'Not Found' }, 404);
+      if (downloadScenario === 'cancelled') {
+        return json(res, {
+          task_id: taskId,
+          task: statusRequests === 1
+            ? { status: 'pending', progress: 0, message: '已提交，等待处理…' }
+            : { status: 'cancelled', progress: 30, message: '任务已取消' },
+        });
+      }
+      // A transient gateway failure must keep the task pending with a warning
+      // and eventually recover through the backed-off status poll.
+      if (statusRequests === 1) return json(res, { detail: 'Service Unavailable' }, 503);
       return json(res, {
-        task_id: 1,
+        task_id: taskId,
         task: {
           status: 'completed', progress: 100, message: '', file_name: '客户介绍.pdf',
           file_size: 2048, watermark_applied: false,
         },
       });
     }
-    if (p === '/api/downloads/1/file') {
+    if (/^\/api\/downloads\/\d+\/file$/.test(p)) {
       fileRequests += 1;
       const ranged = req.headers.range === 'bytes=0-0';
       res.writeHead(ranged ? 206 : 200, {
@@ -118,6 +133,8 @@ test('clean default, rapid clicks, slow create, and recovered completion stay in
   creates = [];
   fileRequests = 0;
   statusRequests = 0;
+  downloadScenario = 'recover';
+  nextTaskId = 1;
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 }, acceptDownloads: true });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -143,11 +160,11 @@ test('clean default, rapid clicks, slow create, and recovered completion stay in
 
   await dialog.getByText('已排队，等待生成').waitFor({ timeout: 3000 });
   assert.equal(await start.isDisabled(), true);
-  // No socket event arrives. A temporary 404 from a mixed-version deployment
-  // must not turn the pending export into "生成失败".
+  // No socket event arrives. A transient status lookup failure must not turn
+  // the pending export into "生成失败", and polling must recover afterwards.
   await dialog.getByText(/暂时无法核对生成进度/).waitFor({ timeout: 5000 });
   assert.equal(await dialog.getByText('生成失败', { exact: true }).count(), 0);
-  await dialog.getByText('文件已生成', { exact: true }).waitFor({ timeout: 7000 });
+  await dialog.getByText('文件已生成', { exact: true }).waitFor({ timeout: 10000 });
   const retry = dialog.getByRole('button', { name: /再次下载文件|重试下载文件/ });
   await retry.waitFor({ timeout: 3000 });
   assert.equal(creates.length, 1);
@@ -167,4 +184,44 @@ test('clean default, rapid clicks, slow create, and recovered completion stay in
   await page.getByRole('button', { name: '资源下载', exact: true }).click();
   await dialog.waitFor();
   assert.equal(await dialog.getByRole('checkbox', { name: '添加下载水印' }).isChecked(), false, 'reopening resets the watermark to off');
+});
+
+test('a cancelled download shows its cancelled state and can be regenerated', { timeout: 30_000 }, async t => {
+  creates = [];
+  fileRequests = 0;
+  statusRequests = 0;
+  downloadScenario = 'cancelled';
+  nextTaskId = 1;
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + '/shows/1');
+  await page.getByRole('button', { name: '资源下载', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor();
+
+  const pdfRow = dialog.locator('div.group').filter({ hasText: 'PDF（纯图）' });
+  await pdfRow.getByRole('button', { name: '开始下载' }).click();
+  await dialog.getByText('已排队，等待生成').waitFor({ timeout: 3000 });
+
+  // Only polling observes the cancellation; no socket terminal event arrives.
+  await dialog.getByText('已取消', { exact: true }).waitFor({ timeout: 8000 });
+  assert.equal(await dialog.getByText('文件已生成', { exact: true }).count(), 0);
+  assert.equal(await dialog.getByText(/正在准备下载文件/).count(), 0);
+  assert.equal(await dialog.getByText('生成失败', { exact: true }).count(), 0);
+  assert.equal(fileRequests, 0, 'a cancelled task offers no file download');
+  const pollsAfterCancel = statusRequests;
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.equal(statusRequests, pollsAfterCancel, 'polling stops after cancellation');
+
+  const regenerate = dialog.getByRole('button', { name: '重新生成', exact: true });
+  assert.equal(await regenerate.isVisible(), true);
+  const secondCreate = page.waitForRequest(request => request.method() === 'POST'
+    && new URL(request.url()).pathname === '/api/downloads/create');
+  await regenerate.click();
+  await secondCreate;
+  await dialog.getByText('已排队，等待生成').waitFor({ timeout: 3000 });
+  assert.equal(creates.length, 2, 'regeneration creates a fresh download task');
+  assert.equal(creates[1].download_type, 'pdf');
+  assert.equal(fileRequests, 0);
 });

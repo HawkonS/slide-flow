@@ -332,7 +332,7 @@ export async function downloadFile(path: string, fileName?: string): Promise<voi
 }
 
 export interface DownloadTaskSnapshotPayload {
-  status: "pending" | "processing" | "completed" | "failed";
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled";
   progress: number;
   message: string;
   file_name?: string;

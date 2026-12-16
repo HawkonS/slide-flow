@@ -8,7 +8,7 @@ import {
 
 /* ---------- Types ---------- */
 
-export type DownloadTaskStatus = "pending" | "processing" | "completed" | "failed";
+export type DownloadTaskStatus = "pending" | "processing" | "completed" | "failed" | "cancelled";
 
 export interface DownloadTask {
   taskId: number;
@@ -81,6 +81,8 @@ interface DownloadManagerState {
 const RECONNECT_DELAYS_MS = [3_000, 6_000, 12_000, 24_000, 48_000];
 const MAX_RECONNECT_ATTEMPTS = RECONNECT_DELAYS_MS.length;
 const POLL_DELAY_MS = 2_500;
+const POLL_MAX_DELAY_MS = 30_000;
+const STATUS_LOOKUP_WARNING = "暂时无法核对生成进度，任务仍可能继续；请稍后在任务中心查看。";
 
 interface WsRuntime {
   socket: WebSocket | null;
@@ -103,6 +105,8 @@ const wsRuntime: WsRuntime = {
 };
 
 const pollTimers = new Map<number, number>();
+const pollFailures = new Map<number, number>();
+let offlineByEvent = false;
 const fileDownloads = new Map<number, Promise<void>>();
 // Terminal/progress events for a just-created task can beat its HTTP response.
 const earlySnapshots = new Map<number, Partial<DownloadTask>>();
@@ -113,6 +117,40 @@ const EARLY_SNAPSHOT_MAX = 100;
 function clearPollTimers(): void {
   for (const timer of pollTimers.values()) window.clearTimeout(timer);
   pollTimers.clear();
+}
+
+function clearPollTimer(taskId: number): void {
+  const timer = pollTimers.get(taskId);
+  if (timer == null) return;
+  window.clearTimeout(timer);
+  pollTimers.delete(taskId);
+}
+
+function isActiveDownloadStatus(status: DownloadTaskStatus | undefined): boolean {
+  return status === "pending" || status === "processing";
+}
+
+function isTerminalDownloadStatus(status: DownloadTaskStatus | undefined): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+function isBrowserOffline(): boolean {
+  if (offlineByEvent) return true;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  return typeof window !== "undefined" && window.navigator?.onLine === false;
+}
+
+/** 4xx responses other than timeout/rate-limit will not become healthy on their own. */
+function isPermanentStatusError(error: unknown): boolean {
+  const status = error && typeof error === "object" && "status" in error
+    ? (error as { status?: unknown }).status
+    : undefined;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/** Retry transient failures with capped backoff; the first retry stays at the normal cadence. */
+function pollDelayForFailures(failures: number): number {
+  return Math.min(POLL_MAX_DELAY_MS, POLL_DELAY_MS * 2 ** Math.max(0, failures));
 }
 
 function eventCursorStorageKey(userKey: string): string {
@@ -179,7 +217,7 @@ function rememberEarlySnapshot(taskId: number, patch: Partial<DownloadTask>): vo
 }
 
 function statusRank(status: DownloadTaskStatus | undefined): number {
-  if (status === "completed" || status === "failed") return 3;
+  if (isTerminalDownloadStatus(status)) return 3;
   if (status === "processing") return 2;
   return 1;
 }
@@ -188,8 +226,10 @@ function statusRank(status: DownloadTaskStatus | undefined): number {
 function mergeServerPatch(existing: Partial<DownloadTask>, incoming: Partial<DownloadTask>): Partial<DownloadTask> {
   const merged = { ...existing, ...incoming };
   if (!existing.status) return merged;
-  if (statusRank(existing.status) === 3) {
-    return { ...incoming, ...existing };
+  if (isTerminalDownloadStatus(existing.status)) {
+    // A terminal task never changes state. A snapshot with the same terminal
+    // state may still fill in details that an earlier event did not carry.
+    return incoming.status === existing.status ? merged : { ...existing };
   }
   if (incoming.status && statusRank(incoming.status) < statusRank(existing.status)) {
     return { ...existing };
@@ -314,6 +354,7 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       return;
     }
     const merged = mergeServerPatch(current, patch);
+    if (isActiveDownloadStatus(merged.status ?? current.status)) pollFailures.delete(taskId);
     const nextTask: DownloadTask = {
       ...current,
       ...merged,
@@ -327,58 +368,80 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       return;
     }
     setTasks((next) => { next.set(taskId, nextTask); });
-    if (nextTask.status === "completed" || nextTask.status === "failed") {
-      const timer = pollTimers.get(taskId);
-      if (timer != null) {
-        window.clearTimeout(timer);
-        pollTimers.delete(taskId);
-      }
+    if (isTerminalDownloadStatus(nextTask.status)) {
+      clearPollTimer(taskId);
+      pollFailures.delete(taskId);
       if (nextTask.status === "completed") notifyCompleted(taskId);
     } else {
       schedulePoll(taskId);
     }
   }
 
-  function schedulePoll(taskId: number): void {
+  function schedulePoll(taskId: number, delay = POLL_DELAY_MS): void {
     const current = get().tasks.get(taskId);
-    if (!current || (current.status !== "pending" && current.status !== "processing")) return;
+    if (!current || !isActiveDownloadStatus(current.status)) return;
+    if (isBrowserOffline()) return;
     if (pollTimers.has(taskId)) return;
     const timer = window.setTimeout(() => {
       pollTimers.delete(taskId);
       void refreshTask(taskId);
-    }, POLL_DELAY_MS);
+    }, delay);
     pollTimers.set(taskId, timer);
+  }
+
+  function warnStatusLookup(taskId: number): void {
+    setTasks((tasks) => {
+      const current = tasks.get(taskId);
+      if (!current || !isActiveDownloadStatus(current.status)) return;
+      tasks.set(taskId, { ...current, statusWarning: STATUS_LOOKUP_WARNING });
+    });
   }
 
   async function refreshTask(taskId: number): Promise<void> {
     const userKey = wsRuntime.userKey;
     const current = get().tasks.get(taskId);
-    if (!current || (current.status !== "pending" && current.status !== "processing")) return;
+    if (!current || !isActiveDownloadStatus(current.status)) return;
+    let nextDelay: number | null = null;
     try {
       const snapshot = await fetchDownloadTaskStatus(taskId);
       if (wsRuntime.userKey !== userKey) return;
+      const latest = get().tasks.get(taskId);
+      if (!latest || !isActiveDownloadStatus(latest.status)) return;
+      pollFailures.delete(taskId);
       applySnapshot(taskId, snapshotPatch(snapshot), true);
+      // applySnapshot may skip scheduling when a poll result is unchanged.
+      nextDelay = POLL_DELAY_MS;
     } catch (err) {
       if (wsRuntime.userKey !== userKey) return;
       // A status lookup can be missing during a rolling deployment, lose its
       // connection, or briefly reject access without the export itself failing.
       // Only an actual task event/snapshot may turn the task into a failure.
-      setTasks((tasks) => {
-        const current = tasks.get(taskId);
-        if (!current || current.status === "completed" || current.status === "failed") return;
-        tasks.set(taskId, {
-          ...current,
-          statusWarning: "暂时无法核对生成进度，任务仍可能继续；请稍后在任务中心查看。",
-        });
-      });
+      const latest = get().tasks.get(taskId);
+      if (!latest || !isActiveDownloadStatus(latest.status)) return;
+      if (isPermanentStatusError(err)) {
+        // 403/404/410 等说明状态接口无法再核对这个任务。停止轮询，但不要
+        // 把它误报成生成失败；WebSocket 终态事件仍可正常更新。
+        clearPollTimer(taskId);
+        warnStatusLookup(taskId);
+      } else {
+        const failures = (pollFailures.get(taskId) ?? 0) + 1;
+        pollFailures.set(taskId, failures);
+        warnStatusLookup(taskId);
+        nextDelay = pollDelayForFailures(failures);
+      }
     } finally {
-      if (wsRuntime.userKey === userKey && get().tasks.has(taskId)) schedulePoll(taskId);
+      // Never let an in-flight lookup restart polling after the browser went
+      // offline, the task became terminal, or the account changed.
+      if (nextDelay != null && wsRuntime.userKey === userKey && !isBrowserOffline()) {
+        const latest = get().tasks.get(taskId);
+        if (latest && isActiveDownloadStatus(latest.status)) schedulePoll(taskId, nextDelay);
+      }
     }
   }
 
   function scheduleActivePolls(): void {
     for (const task of get().tasks.values()) {
-      if (task.status === "pending" || task.status === "processing") schedulePoll(task.taskId);
+      if (isActiveDownloadStatus(task.status)) schedulePoll(task.taskId);
     }
   }
 
@@ -484,7 +547,7 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       set({ wsConnected: true });
       scheduleActivePolls();
       for (const task of get().tasks.values()) {
-        if (task.status === "pending" || task.status === "processing") void refreshTask(task.taskId);
+        if (isActiveDownloadStatus(task.status)) void refreshTask(task.taskId);
       }
     };
     socket.onmessage = (event) => {
@@ -502,6 +565,20 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
     };
   }
 
+  // Browsers pause timers and network requests while offline. Stop waiting on
+  // the old timer, then resume active tasks once connectivity returns instead of
+  // leaving an in-flight request's finally handler in charge of retries.
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("offline", () => {
+      offlineByEvent = true;
+      clearPollTimers();
+    });
+    window.addEventListener("online", () => {
+      offlineByEvent = false;
+      scheduleActivePolls();
+    });
+  }
+
   return {
     tasks: new Map<number, DownloadTask>(),
     wsConnected: false,
@@ -510,6 +587,7 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       if (wsRuntime.userKey !== userKey) {
         get().disconnect();
         clearPollTimers();
+        pollFailures.clear();
         earlySnapshots.clear();
         autoTriggeredTasks.clear();
         set({ tasks: new Map() });
@@ -536,6 +614,7 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       wsRuntime.givenUp = false;
       wsRuntime.reconnectAttempts = 0;
       clearPollTimers();
+      pollFailures.clear();
       if (wsRuntime.reconnectTimer != null) {
         window.clearTimeout(wsRuntime.reconnectTimer);
         wsRuntime.reconnectTimer = null;
@@ -575,15 +654,12 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
       if (options.task) next = { ...next, ...mergeServerPatch(next, snapshotPatch(options.task)) };
       setTasks((tasks) => { tasks.set(taskId, next); });
       if (next.status === "completed") notifyCompleted(taskId);
-      else if (next.status === "pending" || next.status === "processing") schedulePoll(taskId);
+      else if (isActiveDownloadStatus(next.status)) schedulePoll(taskId);
     },
 
     removeTask: (taskId) => {
-      const timer = pollTimers.get(taskId);
-      if (timer != null) {
-        window.clearTimeout(timer);
-        pollTimers.delete(taskId);
-      }
+      clearPollTimer(taskId);
+      pollFailures.delete(taskId);
       autoTriggeredTasks.delete(taskId);
       removeEarly(taskId);
       setTasks((tasks) => { tasks.delete(taskId); });

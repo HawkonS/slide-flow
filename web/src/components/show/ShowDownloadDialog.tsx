@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Ban,
   CheckCircle2,
   Download,
   FileText,
@@ -277,7 +278,9 @@ export function ShowDownloadDialog({ open, onOpenChange, show }: ShowDownloadDia
               {visibleTask.fileState === "downloading" ? "正在准备…" : visibleTask.fileState === "started" ? "再次下载文件" : "重试下载文件"}
             </Button>
           )}
-          {!submitting && visibleTask?.status === "failed" && visibleTask.format && (
+          {!submitting && visibleTask
+            && (visibleTask.status === "failed" || visibleTask.status === "cancelled")
+            && visibleTask.format && (
             <Button
               type="button"
               size="sm"
@@ -328,6 +331,21 @@ function TaskFooterSummary({ task }: { task: DownloadTask }) {
           <span className="truncate text-xs" title={task.error}>{task.error || "下载任务处理失败，请重试或联系管理员"}</span>
         </div>
         <p className="mt-0.5 text-[11px] text-muted-foreground">失败的任务不会复用，可以直接重新生成。</p>
+      </div>
+    );
+  }
+
+  if (task.status === "cancelled") {
+    return (
+      <div role="status" className="min-w-0">
+        <div className="flex items-center gap-2 text-sm">
+          <Ban className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-medium">已取消</span>
+          <span className="truncate text-xs text-muted-foreground">
+            · {task.format ? `${DOWNLOAD_TYPE_LABEL[task.format as DownloadType] ?? task.format} 未生成` : "任务已取消，文件未生成"}
+          </span>
+        </div>
+        <p className="mt-0.5 text-[11px] text-muted-foreground">可以点击“重新生成”再次创建下载任务，或选择其他格式。</p>
       </div>
     );
   }
