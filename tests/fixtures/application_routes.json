@@ -1332,6 +1332,14 @@
     ]
   },
   {
+    "path": "/api/resources/{resource_id}/page-title",
+    "name": "get_resource_page_title",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
     "path": "/api/resources/{resource_id}/title-sync/preview",
     "name": "preview_resource_title_sync",
     "kind": "http",

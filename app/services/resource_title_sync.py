@@ -14,7 +14,12 @@ from fastapi import HTTPException
 
 from app.core.fonts import missing_fonts
 from app.core.permissions import can_manage_resource
-from app.core.ppt_modules.titles import TitleEditError, apply_template_title, replace_pptx_title
+from app.core.ppt_modules.titles import (
+    TitleEditError,
+    apply_template_title,
+    extract_pptx_titles,
+    replace_pptx_title,
+)
 from app.db import known_font_aliases
 from app.schemas.resources import MetadataPayload
 from app.services.common import _json_loads
@@ -69,6 +74,29 @@ def _unsupported(reason: str) -> dict[str, Any]:
         "reason": reason,
         "message": _UNSUPPORTED_MESSAGES.get(reason, "该素材暂不支持标题联动"),
     }
+
+
+def extract_resource_page_title(
+    db: sqlite3.Connection,
+    resource_id: int,
+    user: sqlite3.Row,
+) -> dict[str, Any]:
+    """Return the visible title of the current version's single page.
+
+    This reuse of the import-time extractor is read-only: the resource name is
+    only filled in the edit form, and the existing title-sync preview flow
+    remains responsible for any persisted rename or iteration.
+    """
+    resource = _resource_row(db, resource_id)
+    if not can_manage_resource(db, resource, user):
+        raise HTTPException(403, "无管理权限")
+    version = _version_row(db, resource_id)
+    with materialization_scope():
+        source_path = _resource_file_abs(version["ppt_path"])
+        if source_path is None or not source_path.is_file():
+            raise HTTPException(404, "找不到当前版本的 PPT 源文件，无法提取标题")
+        titles = extract_pptx_titles(source_path)
+    return {"title": titles[0] if titles else ""}
 
 
 def create_title_sync_preview(

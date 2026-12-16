@@ -7714,6 +7714,47 @@
         }
       }
     },
+    "/api/resources/{resource_id}/page-title": {
+      "get": {
+        "summary": "Get Resource Page Title",
+        "operationId": "get_resource_page_title_api_resources__resource_id__page_title_get",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Resource Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Resource Page Title Api Resources  Resource Id  Page Title Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resources/{resource_id}/title-sync/preview": {
       "post": {
         "summary": "Preview Resource Title Sync",

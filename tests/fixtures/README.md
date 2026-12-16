@@ -1,11 +1,11 @@
 # Application contract baseline
 
 `application_routes.json` and `application_openapi.json` were last reviewed and
-updated on 2026-12-15 from `app.main.app`. The capture imported the application
+updated on 2026-12-16 from `app.main.app`. The capture imported the application
 but did not enter its startup/lifespan or initialize the live database.
 
-The baseline contains 243 registered routes (241 HTTP, one WebSocket and one
-static mount) and 197 OpenAPI paths. It includes the reviewed setup,
+The baseline contains 247 registered routes (245 HTTP, one WebSocket and one
+static mount) and 201 OpenAPI paths. It includes the reviewed setup,
 password-reset, paginated user management, bounded user search, managed user
 avatar, resource-share, renderer-font-task, renderer batch-source and bounded log-tail contracts,
 plus persistent system-upgrade status.
@@ -95,3 +95,9 @@ The reliable-download review adds GET `/api/downloads/{task_id}/status`, an
 authenticated, path-free snapshot that reconciles missed task events. It uses
 the file endpoint's owner/admin and live-session checks; no existing route or
 model changed.
+
+The page-title extraction review adds GET `/api/resources/{resource_id}/page-title`.
+It reads the current version's single-page PPT, requires management permission,
+and returns the same inferred visible title used by import. It never modifies
+the resource, its versions or its stored files. No existing route or model
+changed.

@@ -38,6 +38,9 @@ function resetState() {
     commitGate: null,
     streamCalls: 0,
     calls: [],
+    extractedTitle: '页面上的真实标题',
+    extractMode: 'ok',
+    extractGate: null,
     templates: [
       { id: 5, name: '标准标题模板', subject: '天谋科技', series: '售前通用', preview_url: '/fixture.png', original_preview_url: '/fixture.png' },
       { id: 6, name: '无标题模板', subject: '天谋科技', series: '售前通用', preview_url: '/fixture.png', original_preview_url: '/fixture.png' },
@@ -83,6 +86,14 @@ async function handle(req, res) {
     }
     if (p === '/api/resources' && req.method === 'GET') return json(list([resource()]));
     if (p === '/api/resources/1' && req.method === 'GET') return json({ resource: resource() });
+    if (p === '/api/resources/1/page-title' && req.method === 'GET') {
+      if (state.extractGate) await state.extractGate.promise;
+      if (state.extractMode === 'empty') return json({ title: '' });
+      if (state.extractMode === 'error') {
+        return json({ detail: '找不到当前版本的 PPT 源文件，无法提取标题' }, 404);
+      }
+      return json({ title: state.extractedTitle });
+    }
     if (p === '/api/resources/1/metadata' && req.method === 'PUT') {
       state.resourceName = body.name;
       return json({ resource: resource() });
@@ -210,6 +221,49 @@ const previewCall = () => state.calls.find(call => call.path === '/api/resources
 const metadataCalls = () => state.calls.filter(call => call.path === '/api/resources/1/metadata' && call.method === 'PUT');
 const commitCalls = () => state.calls.filter(call => call.path.includes('/title-sync/') && call.path.endsWith('/commit'));
 const deleteCalls = () => state.calls.filter(call => call.path === `/api/resource-import/${SESSION_ID}` && call.method === 'DELETE');
+const extractCalls = () => state.calls.filter(call => call.path === '/api/resources/1/page-title' && call.method === 'GET');
+
+test('extract title fills the name from the page and saving reuses title sync', { timeout: 40_000 }, async t => {
+  resetState();
+  state.extractGate = gate();
+  t.after(() => state.extractGate?.release());
+  const { page, dialog } = await openEditDialog(t);
+
+  await dialog.getByRole('button', { name: '提取标题', exact: true }).click();
+  await dialog.getByRole('button', { name: '提取中…', exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '提取中…', exact: true }).isDisabled(), true);
+  assert.equal(await dialog.locator('#res-name').inputValue(), OLD_TITLE, 'input waits for the extraction result');
+  assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), true);
+
+  state.extractGate.release();
+  await page.waitForFunction(() => document.querySelector('#res-name')?.value === '页面上的真实标题');
+  await dialog.getByRole('button', { name: '提取标题', exact: true }).waitFor();
+  assert.equal(extractCalls().length, 1);
+  assert.equal(metadataCalls().length, 0, 'extraction alone writes nothing');
+  assert.equal(previewCall(), undefined, 'extraction alone does not start a preview');
+
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('heading', { name: '同步页面标题', exact: true }).waitFor();
+  assert.equal(previewCall().body.name, '页面上的真实标题');
+});
+
+test('empty or failed extraction keeps the current name and explains why', { timeout: 40_000 }, async t => {
+  resetState();
+  state.extractMode = 'empty';
+  const { page, dialog } = await openEditDialog(t);
+  await dialog.getByRole('button', { name: '提取标题', exact: true }).click();
+  await page.getByText('未从当前页面识别到标题，请手动填写', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('#res-name').inputValue(), OLD_TITLE);
+  assert.equal(metadataCalls().length, 0);
+  assert.equal(previewCall(), undefined);
+
+  resetState();
+  state.extractMode = 'error';
+  await dialog.getByRole('button', { name: '提取标题', exact: true }).click();
+  await page.getByText('找不到当前版本的 PPT 源文件，无法提取标题', { exact: true }).waitFor();
+  assert.equal(await dialog.locator('#res-name').inputValue(), OLD_TITLE);
+  assert.equal(metadataCalls().length, 0);
+});
 
 test('rename renders a title preview; return keeps the form, only-name saves metadata without iteration', { timeout: 40_000 }, async t => {
   resetState();

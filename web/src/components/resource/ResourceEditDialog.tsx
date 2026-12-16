@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FileText, ImageIcon, Loader2 } from "lucide-react";
+import { FileText, ImageIcon, Loader2, ScanText } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -169,6 +169,8 @@ export function ResourceEditDialog({
   const [titleTemplatePicker, setTitleTemplatePicker] = React.useState<TitleTemplatePickerState | null>(null);
   const [titleSyncChecking, setTitleSyncChecking] = React.useState(false);
   const [titleSaving, setTitleSaving] = React.useState<"iterate" | null>(null);
+  const [extractingTitle, setExtractingTitle] = React.useState(false);
+  const extractRequestRef = React.useRef(0);
   const titleSyncSessionRef = React.useRef<string | null>(null);
   const titleSyncAbortRef = React.useRef<AbortController | null>(null);
   const titleSyncRequestRef = React.useRef(0);
@@ -184,8 +186,11 @@ export function ResourceEditDialog({
     setTitleTemplatePicker(null);
     setTitleSyncChecking(false);
     setTitleSaving(null);
+    setExtractingTitle(false);
+    extractRequestRef.current += 1;
     titleSyncRequestRef.current += 1;
     return () => {
+      extractRequestRef.current += 1;
       titleSyncRequestRef.current += 1;
       titleSyncAbortRef.current?.abort();
       titleSyncAbortRef.current = null;
@@ -198,6 +203,8 @@ export function ResourceEditDialog({
   }, [open, resource?.id]);
 
   const closeDialog = () => {
+    extractRequestRef.current += 1;
+    setExtractingTitle(false);
     titleSyncRequestRef.current += 1;
     titleSyncAbortRef.current?.abort();
     titleSyncAbortRef.current = null;
@@ -340,6 +347,28 @@ export function ResourceEditDialog({
       }
     } finally {
       if (titleSyncAbortRef.current === controller) titleSyncAbortRef.current = null;
+    }
+  };
+
+  const extractPageTitle = async () => {
+    if (!resource || extractingTitle || mutation.isPending || titleSaving) return;
+    const requestId = ++extractRequestRef.current;
+    setExtractingTitle(true);
+    try {
+      const result = await api<{ title: string }>(`/api/resources/${resource.id}/page-title`);
+      if (requestId !== extractRequestRef.current) return;
+      const title = (result.title || "").trim();
+      if (!title) {
+        toast.info("未从当前页面识别到标题，请手动填写");
+        return;
+      }
+      setForm((previous) => ({ ...previous, name: title }));
+      toast.success(title === form.name ? "提取结果与当前名称一致" : "已提取页面标题");
+    } catch (error) {
+      if (requestId !== extractRequestRef.current) return;
+      toast.error((error as Error).message || "提取页面标题失败，请重试");
+    } finally {
+      if (requestId === extractRequestRef.current) setExtractingTitle(false);
     }
   };
 
@@ -601,7 +630,7 @@ export function ResourceEditDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (titleSyncChecking || mutation.isPending || titleSaving) return;
+    if (titleSyncChecking || extractingTitle || mutation.isPending || titleSaving) return;
     if (!form.name.trim()) {
       toast.error("请填写资源名称");
       return;
@@ -724,12 +753,33 @@ export function ResourceEditDialog({
           {/* 名称 */}
           <div className="grid gap-1.5">
             <Label htmlFor="res-name">资源名称</Label>
-            <Input
-              id="res-name"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              required
-            />
+            <div className="relative">
+              <Input
+                id="res-name"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className={!isCreate ? "pr-28" : undefined}
+                required
+              />
+              {!isCreate && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="absolute right-1 top-1/2 h-7 -translate-y-1/2 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title="读取当前页面 PPT 中的标题并填入资源名称"
+                  disabled={extractingTitle || mutation.isPending || titleSyncChecking || titleSaving !== null}
+                  onClick={() => void extractPageTitle()}
+                >
+                  {extractingTitle ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ScanText className="h-4 w-4" />
+                  )}
+                  {extractingTitle ? "提取中…" : "提取标题"}
+                </Button>
+              )}
+            </div>
             {!isCreate && (
               <p className="text-xs leading-5 text-muted-foreground">
                 修改名称并保存后，会先生成包含新标题的预览图，再让你选择是否迭代为新版本。
@@ -929,7 +979,7 @@ export function ResourceEditDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={mutation.isPending || deletionOpen || titleSyncChecking || titleSaving !== null}
+                disabled={mutation.isPending || deletionOpen || titleSyncChecking || extractingTitle || titleSaving !== null}
               >
                 {(titleSyncChecking || mutation.isPending) && (
                   <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />

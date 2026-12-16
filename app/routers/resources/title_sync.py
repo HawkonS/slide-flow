@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from app.core.permissions import require_user
-from app.routers.dependencies import db_dep
+from app.routers.dependencies import db_dep, db_read_dep
 from app.schemas.resources import MetadataPayload, TitleSyncPreviewPayload
 from app.services.resource_import.jobs import _run_resource_import_job
 from app.services.resource_import.sessions import _resource_import_locked_session
@@ -17,10 +17,20 @@ from app.services.resource_title_sync import (
     TITLE_SYNC_PURPOSE,
     commit_title_sync_sync,
     create_title_sync_preview,
+    extract_resource_page_title,
 )
 from app.services.resources import _resource_row, _serialize_resource
 
 router = APIRouter()
+
+
+@router.get("/api/resources/{resource_id}/page-title")
+def get_resource_page_title(
+    resource_id: int,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_read_dep),
+) -> dict[str, Any]:
+    return extract_resource_page_title(db, resource_id, user)
 
 
 @router.post("/api/resources/{resource_id}/title-sync/preview")

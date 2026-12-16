@@ -329,6 +329,68 @@ class ResourceTitleSyncTests(unittest.TestCase):
         self.assertEqual(forbidden.exception.status_code, 403)
         self.assertEqual(normalize_title_sync_name("  新   标题 "), "新 标题")
 
+    def test_page_title_endpoint_reuses_import_extraction_without_writing(self):
+        resource_id = self.insert_resource(title="页面上的标题")
+        before_resource = dict(
+            self.db.execute("SELECT * FROM resources WHERE id = ?", (resource_id,)).fetchone()
+        )
+        before_version = dict(
+            self.db.execute("SELECT * FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()
+        )
+        before_ppt = Path(before_version["ppt_path"]).read_bytes()
+        imports = _resource_import_root()
+        before_sessions = {p.name for p in imports.iterdir() if p.is_dir()}
+
+        response = self.client.get(f"/api/resources/{resource_id}/page-title")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"title": "页面上的标题"})
+        self.assertEqual(
+            dict(self.db.execute("SELECT * FROM resources WHERE id = ?", (resource_id,)).fetchone()),
+            before_resource,
+        )
+        self.assertEqual(
+            dict(self.db.execute("SELECT * FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()),
+            before_version,
+        )
+        self.assertEqual(Path(before_version["ppt_path"]).read_bytes(), before_ppt)
+        self.assertEqual({p.name for p in imports.iterdir() if p.is_dir()}, before_sessions)
+
+    def test_page_title_endpoint_returns_inferred_title_and_empty_for_blank_page(self):
+        inferred = self.insert_resource(title="左上角标题", placeholder=False)
+        response = self.client.get(f"/api/resources/{inferred}/page-title")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"title": "左上角标题"})
+
+        blank = self.insert_resource(title="", placeholder=False)
+        response = self.client.get(f"/api/resources/{blank}/page-title")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"title": ""})
+
+    def test_page_title_endpoint_requires_management_permission(self):
+        resource_id = self.insert_resource()
+        self.current_user = self.other
+        response = self.client.get(f"/api/resources/{resource_id}/page-title")
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertNotIn("页面上的标题", response.text)
+
+        self.current_user = self.owner
+        missing = self.client.get("/api/resources/999999/page-title")
+        self.assertEqual(missing.status_code, 404, missing.text)
+
+    def test_page_title_endpoint_reports_missing_ppt_source(self):
+        resource_id = self.insert_resource()
+        ppt_path = Path(
+            self.db.execute(
+                "SELECT ppt_path FROM resource_versions WHERE resource_id = ?",
+                (resource_id,),
+            ).fetchone()["ppt_path"]
+        )
+        ppt_path.unlink()
+        response = self.client.get(f"/api/resources/{resource_id}/page-title")
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertIn("找不到当前版本的 PPT 源文件", response.json()["detail"])
+
     def test_preview_endpoint_returns_supported_session(self):
         resource_id = self.insert_resource()
         response = self.client.post(
