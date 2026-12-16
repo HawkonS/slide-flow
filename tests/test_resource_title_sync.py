@@ -22,6 +22,7 @@ from app.core.ppt import extract_pptx_titles
 from app.db import init_db, new_resource_detail_token, now_iso
 from app.routers.dependencies import db_read_dep, db_dep
 from app.routers.resources import title_sync as title_sync_router
+from app.services.resource_import import commit as resource_import_commit
 from app.services.resource_import.rendering import RESOURCE_IMPORT_RENDERER_VERSION
 from app.services.resource_import.remote_fonts import sha256_file
 from app.services.resource_import.sessions import _resource_import_root
@@ -579,6 +580,97 @@ class ResourceTitleSyncTests(unittest.TestCase):
             self.db.execute("SELECT name, current_version FROM resources WHERE id = ?", (resource_id,)).fetchone()["current_version"],
             1,
         )
+
+    def test_commit_rejects_preview_after_in_place_overwrite(self):
+        resource_id = self.insert_resource()
+        session_id, _ = self.make_ready_session(resource_id, "新标题")
+        overwritten_ppt = self.make_pptx("overwritten-title.pptx", "被覆盖的新内容")
+        overwritten_png = overwritten_ppt.with_suffix(".png")
+        Image.new("RGB", (320, 180), "blue").save(overwritten_png)
+        # Mirrors the batch-import overwrite path: same version row/id/number,
+        # but different stored files.
+        self.db.execute(
+            "UPDATE resource_versions SET ppt_path = ?, png_path = ? "
+            "WHERE resource_id = ? AND version_no = 1",
+            (str(overwritten_ppt), str(overwritten_png), resource_id),
+        )
+        self.db.commit()
+
+        response = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+            json=self.metadata("新标题"),
+        )
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("内容已更新", response.json()["detail"])
+        resource = self.db.execute(
+            "SELECT name, current_version FROM resources WHERE id = ?", (resource_id,)
+        ).fetchone()
+        self.assertEqual(resource["name"], "旧标题")
+        self.assertEqual(resource["current_version"], 1)
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM resource_versions WHERE resource_id = ?", (resource_id,)
+            ).fetchone()[0],
+            1,
+        )
+
+    def test_commit_uploads_outside_write_transaction(self):
+        resource_id = self.insert_resource()
+        session_id, _ = self.make_ready_session(resource_id, "新标题")
+        original_persist = resource_import_commit.persist_asset
+        transaction_states: list[bool] = []
+
+        def observed_persist(source, category):
+            transaction_states.append(self.db.in_transaction)
+            return original_persist(source, category)
+
+        with patch.object(resource_import_commit, "persist_asset", side_effect=observed_persist):
+            response = self.client.post(
+                f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+                json=self.metadata("新标题"),
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(transaction_states, [False, False])
+        self.assertFalse(self.db.in_transaction)
+
+    def test_commit_cleans_uploaded_assets_when_base_changes_during_upload(self):
+        resource_id = self.insert_resource()
+        session_id, _ = self.make_ready_session(resource_id, "新标题")
+        resources_before = set(settings.resources_dir.iterdir())
+        original_persist = resource_import_commit.persist_asset
+        calls = 0
+
+        def racing_persist(source, category):
+            nonlocal calls
+            ref = original_persist(source, category)
+            calls += 1
+            if calls == 2:
+                # Simulate an overwrite landing after preflight but before the
+                # short write transaction acquires the writer lock.
+                self.db.execute(
+                    "UPDATE resource_versions SET ppt_path = ppt_path || '-raced' "
+                    "WHERE resource_id = ? AND version_no = 1",
+                    (resource_id,),
+                )
+                self.db.commit()
+            return ref
+
+        with patch.object(resource_import_commit, "persist_asset", side_effect=racing_persist):
+            response = self.client.post(
+                f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+                json=self.metadata("新标题"),
+            )
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(calls, 2)
+        self.assertEqual(set(settings.resources_dir.iterdir()), resources_before)
+        resource = self.db.execute(
+            "SELECT name, current_version FROM resources WHERE id = ?", (resource_id,)
+        ).fetchone()
+        self.assertEqual(resource["name"], "旧标题")
+        self.assertEqual(resource["current_version"], 1)
 
 
 if __name__ == "__main__":

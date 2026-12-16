@@ -50,7 +50,61 @@ from .xml import (
 )
 
 
-def merge_pptx_files(input_paths: list[Path], output_path: Path, *, hidden_flags: list[bool] | None = None) -> None:
+class PptxMergeLimitError(ValueError):
+    """The merge would exceed a caller-supplied safety budget."""
+
+
+def _budget_label(max_uncompressed_bytes: int) -> str:
+    if max_uncompressed_bytes >= 1024 * 1024:
+        return f"{max_uncompressed_bytes / (1024 * 1024):g} MB"
+    if max_uncompressed_bytes >= 1024:
+        return f"{max_uncompressed_bytes / 1024:g} KB"
+    return f"{max_uncompressed_bytes} 字节"
+
+
+def _read_zip_part(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    uncompressed_state: dict[str, int],
+    max_uncompressed_bytes: int | None,
+) -> bytes:
+    """Read one ZIP part while enforcing a cumulative decompression budget.
+
+    The declared size is checked *before* reading so an oversized (or
+    maliciously compressed) part cannot be materialized first and rejected
+    afterwards.  Actual bytes are charged as well so a forged ZIP directory
+    cannot bypass the budget.
+    """
+    if max_uncompressed_bytes is not None:
+        declared_total = uncompressed_state["bytes"] + int(info.file_size or 0)
+        if declared_total > max_uncompressed_bytes:
+            raise PptxMergeLimitError(
+                "合并所选素材解压后的总大小超过安全上限"
+                f"（{_budget_label(max_uncompressed_bytes)}），请减少素材数量或压缩图片后重试"
+            )
+    data = zf.read(info.filename)
+    uncompressed_state["bytes"] += len(data)
+    if max_uncompressed_bytes is not None and uncompressed_state["bytes"] > max_uncompressed_bytes:
+        raise PptxMergeLimitError(
+            "合并所选素材解压后的总大小超过安全上限"
+            f"（{_budget_label(max_uncompressed_bytes)}），请减少素材数量或压缩图片后重试"
+        )
+    return data
+
+
+def _declared_uncompressed_bytes(path: Path) -> int:
+    with zipfile.ZipFile(path) as zf:
+        return sum(int(info.file_size or 0) for info in zf.infolist() if not info.is_dir())
+
+
+def merge_pptx_files(
+    input_paths: list[Path],
+    output_path: Path,
+    *,
+    hidden_flags: list[bool] | None = None,
+    max_sources: int | None = None,
+    max_uncompressed_bytes: int | None = None,
+) -> None:
     """Merge multiple .pptx files into one, preserving each source's layouts, masters, themes and media.
 
     The first input serves as the base (its theme / masters / layouts / dimensions are kept).
@@ -67,8 +121,22 @@ def merge_pptx_files(input_paths: list[Path], output_path: Path, *, hidden_flags
     paths = [Path(p) for p in input_paths]
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if max_sources is not None and len(paths) > max_sources:
+        raise PptxMergeLimitError(
+            f"一次最多合并 {max_sources} 项素材，请减少选择数量后分批下载"
+        )
 
     if len(paths) == 1:
+        if max_uncompressed_bytes is not None:
+            try:
+                declared_bytes = _declared_uncompressed_bytes(paths[0])
+            except (OSError, ValueError, zipfile.BadZipFile):
+                declared_bytes = 0
+            if declared_bytes > max_uncompressed_bytes:
+                raise PptxMergeLimitError(
+                    "合并所选素材解压后的总大小超过安全上限"
+                    f"（{_budget_label(max_uncompressed_bytes)}），请减少素材数量或压缩图片后重试"
+                )
         if hidden_flags and hidden_flags[0]:
             # Single file but marked hidden: need to set show="0" on all slides
             _apply_hidden_to_single_pptx(paths[0], output_path)
@@ -77,11 +145,12 @@ def merge_pptx_files(input_paths: list[Path], output_path: Path, *, hidden_flags
         return
 
     merged_files: dict[str, bytes] = {}
+    uncompressed_state = {"bytes": 0}
     with zipfile.ZipFile(paths[0]) as zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            data = zf.read(info.filename)
+            data = _read_zip_part(zf, info, uncompressed_state, max_uncompressed_bytes)
             # Normalize malformed .rels files (ns0: prefix issue)
             if info.filename.endswith(".rels"):
                 data = _normalize_rels_bytes(data)
@@ -148,6 +217,8 @@ def merge_pptx_files(input_paths: list[Path], output_path: Path, *, hidden_flags
             master_layout_index=master_layout_index,
             blank_master_state=blank_master_state,
             base_notes_master=base_notes_master,
+            uncompressed_state=uncompressed_state,
+            max_uncompressed_bytes=max_uncompressed_bytes,
         )
 
     # Save original bytes before modification for namespace preservation
@@ -232,13 +303,17 @@ def _merge_pptx_into(
     master_layout_index: dict[str, dict[str, str]],
     blank_master_state: dict,
     base_notes_master: str | None = None,
+    uncompressed_state: dict[str, int] | None = None,
+    max_uncompressed_bytes: int | None = None,
 ) -> None:
+    if uncompressed_state is None:
+        uncompressed_state = {"bytes": 0}
     src_files: dict[str, bytes] = {}
     with zipfile.ZipFile(src_path) as zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            data = zf.read(info.filename)
+            data = _read_zip_part(zf, info, uncompressed_state, max_uncompressed_bytes)
             # Normalize malformed .rels files (ns0: prefix issue from older generators)
             if info.filename.endswith(".rels"):
                 data = _normalize_rels_bytes(data)
@@ -593,4 +668,4 @@ def _merge_pptx_into(
         next_master_id += 1
 
 
-__all__ = ['merge_pptx_files']
+__all__ = ['merge_pptx_files', 'PptxMergeLimitError']

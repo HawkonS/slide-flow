@@ -175,6 +175,10 @@ def create_title_sync_preview(
                 "resource_id": int(resource_id),
                 "base_version_id": int(version["id"]),
                 "base_version_no": int(version["version_no"]),
+                # overwrite imports mutate this row in place (same id/no), so
+                # the stored file identities are part of the optimistic lock.
+                "base_ppt_path": str(version["ppt_path"] or ""),
+                "base_png_path": str(version["png_path"] or ""),
                 "target_name": name,
                 "old_title": old_title,
                 "temp_dir": str(temp_dir),
@@ -231,52 +235,38 @@ def commit_title_sync_sync(
     if not can_manage_resource(db, resource, user):
         raise HTTPException(403, "无管理权限")
 
-    if not db.in_transaction:
-        db.execute("BEGIN IMMEDIATE")
-    try:
-        latest = _version_row(db, resource_id)
-        if (
-            int(latest["id"]) != int(session.get("base_version_id") or 0)
-            or int(latest["version_no"]) != int(session.get("base_version_no") or 0)
-        ):
-            raise HTTPException(409, "素材版本已更新，请重新生成标题预览")
-
+    def apply_title_metadata(commit_db: sqlite3.Connection) -> None:
         apply_resource_metadata(
-            db,
+            commit_db,
             resource_id,
             payload.model_copy(update={"name": target_name}),
             user,
         )
         # A new version invalidates cached duplicate-detection inputs.
-        db.execute("DELETE FROM resource_fingerprints WHERE resource_id = ?", (resource_id,))
-        db.execute("DELETE FROM resource_text_fingerprints WHERE resource_id = ?", (resource_id,))
+        commit_db.execute("DELETE FROM resource_fingerprints WHERE resource_id = ?", (resource_id,))
+        commit_db.execute("DELETE FROM resource_text_fingerprints WHERE resource_id = ?", (resource_id,))
 
-        old_title = str(session.get("old_title") or "")
-        change_note = f"标题改名：{old_title} → {target_name}"
-        if len(change_note) > 500:
-            change_note = change_note[:499] + "…"
-        result = _commit_resource_iteration_sync(
-            session_id,
-            resource_id,
-            {
-                "change_note": change_note,
-                "common_remark_html": str(latest["common_remark_html"] or ""),
-                "inherit_personal_remarks": True,
-            },
-            user,
-            db,
-            session,
-            allow_title_sync=True,
-        )
-        return result
-    except HTTPException:
-        if db.in_transaction:
-            db.rollback()
-        raise
-    except Exception:
-        if db.in_transaction:
-            db.rollback()
-        raise
+    old_title = str(session.get("old_title") or "")
+    change_note = f"标题改名：{old_title} → {target_name}"
+    if len(change_note) > 500:
+        change_note = change_note[:499] + "…"
+    # _commit_resource_iteration_sync performs hashing and asset uploads
+    # before opening the short write transaction; the metadata write and base
+    # version check then happen inside that same transaction.
+    return _commit_resource_iteration_sync(
+        session_id,
+        resource_id,
+        {
+            "change_note": change_note,
+            "inherit_personal_remarks": True,
+            "inherit_common_remark": True,
+        },
+        user,
+        db,
+        session,
+        allow_title_sync=True,
+        before_commit=apply_title_metadata,
+    )
 
 
 __all__ = [

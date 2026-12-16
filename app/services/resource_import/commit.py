@@ -44,7 +44,7 @@ from app.services.resources import (
 from app.services.tagging import set_entity_tags
 from fastapi import HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 import json
 import logging
 import shutil
@@ -102,6 +102,27 @@ def _reset_resource_import_commit_progress(session: dict[str, Any]) -> None:
         logger.exception("Failed to reset import commit progress for %s", session.get("session_id"))
 
 
+def _ensure_title_sync_base(
+    latest: sqlite3.Row,
+    session: dict[str, Any],
+) -> None:
+    """Reject a title preview whose base version was replaced or overwritten in place."""
+    if (
+        int(latest["id"]) != int(session.get("base_version_id") or 0)
+        or int(latest["version_no"]) != int(session.get("base_version_no") or 0)
+    ):
+        raise HTTPException(409, "素材版本已更新，请重新生成标题预览")
+    if (
+        "base_ppt_path" not in session
+        or "base_png_path" not in session
+        or str(latest["ppt_path"] or "") != str(session.get("base_ppt_path") or "")
+        or str(latest["png_path"] or "") != str(session.get("base_png_path") or "")
+    ):
+        # The overwrite import path updates an existing version row without
+        # changing its id/version_no, so the file identity is part of the lock.
+        raise HTTPException(409, "素材内容已更新，请重新生成标题预览")
+
+
 def _commit_resource_iteration_sync(
     session_id: str,
     resource_id: int,
@@ -111,6 +132,7 @@ def _commit_resource_iteration_sync(
     session: dict[str, Any],
     *,
     allow_title_sync: bool = False,
+    before_commit: Callable[[sqlite3.Connection], None] | None = None,
 ) -> dict[str, Any]:
     """Commit one reviewed import page as the next version of a resource."""
     if session.get("purpose") == "title_sync" and not allow_title_sync:
@@ -126,6 +148,9 @@ def _commit_resource_iteration_sync(
         raise HTTPException(400, "版本迭代的预览图必须由平台生成")
     if session.get("missing_fonts"):
         raise HTTPException(400, "请先替换所有不在标准字体库中的字体")
+    is_title_sync = session.get("purpose") == "title_sync"
+    if is_title_sync:
+        _ensure_title_sync_base(_version_row(db, resource_id), session)
     preview_paths = list(session.get("preview_paths") or [])
     split_paths = list(session.get("split_paths") or [])
     if session.get("preview_status") != "ready" or len(preview_paths) != 1:
@@ -156,14 +181,28 @@ def _commit_resource_iteration_sync(
 
     uploaded_refs: list[str] = []
     try:
-        version_no = _allocate_version_number(db, resource_id)
-        if not can_manage_resource(db, _resource_row(db, resource_id), user):
-            raise HTTPException(403, "无管理权限")
-        latest = _version_row(db, resource_id)
+        # Upload/hash work must stay outside SQLite's single-writer lock.  The
+        # transaction below only re-checks optimistic state and writes rows; a
+        # conflicting commit rolls back and removes these newly uploaded files.
         ppt_ref = persist_asset(ppt_path, "resources/ppt")
         uploaded_refs.append(ppt_ref)
         png_ref = persist_asset(png_path, "resources/png")
         uploaded_refs.append(png_ref)
+
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        latest = _version_row(db, resource_id)
+        if is_title_sync:
+            _ensure_title_sync_base(latest, session)
+        if not can_manage_resource(db, _resource_row(db, resource_id), user):
+            raise HTTPException(403, "无管理权限")
+        if before_commit is not None:
+            before_commit(db)
+        version_no = _allocate_version_number(db, resource_id)
+        if payload.get("inherit_common_remark"):
+            common_remark_html = str(latest["common_remark_html"] or "")
+        else:
+            common_remark_html = str(payload.get("common_remark_html") or "")
         version = _insert_version(
             db,
             resource_id=resource_id,
@@ -173,7 +212,7 @@ def _commit_resource_iteration_sync(
             ppt_ref=ppt_ref,
             png_ref=png_ref,
             detected_fonts=[str(value) for value in session.get("fonts", []) if str(value).strip()],
-            common_remark_html=str(payload.get("common_remark_html") or ""),
+            common_remark_html=common_remark_html,
             change_note=change_note,
             created_by=int(user["id"]),
         )
@@ -207,12 +246,14 @@ def _commit_resource_iteration_sync(
         )
         db.commit()
     except HTTPException:
-        db.rollback()
+        if db.in_transaction:
+            db.rollback()
         _delete_resource_files(uploaded_refs, [])
         raise
     except Exception as exc:
         logger.exception("Resource iteration commit failed session_id=%s resource_id=%s", session_id, resource_id)
-        db.rollback()
+        if db.in_transaction:
+            db.rollback()
         _delete_resource_files(uploaded_refs, [])
         storage_message = storage_public_message(exc)
         if storage_message:
@@ -224,7 +265,6 @@ def _commit_resource_iteration_sync(
     except Exception:
         logger.exception("Committed iteration session awaiting expiry cleanup: %s", session_id)
     return result
-
 
 def _commit_resource_import_sync(
     session_id: str, payload: dict[str, Any], user: sqlite3.Row, db: sqlite3.Connection, session: dict[str, Any],

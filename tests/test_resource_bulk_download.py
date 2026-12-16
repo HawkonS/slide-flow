@@ -17,9 +17,11 @@ from PIL import Image
 
 from app.config import settings
 from app.core import ppt
+from app.core.ppt_modules.merge import PptxMergeLimitError
 from app.core.permissions import require_user
 from app.db import init_db, now_iso
 from app.routers.dependencies import db_read_dep
+from app.routers.resources import files as resource_files
 from app.routers.resources import queries as resource_queries
 from app.routers.resources.files import router as resource_files_router
 from app.services.downloads.embed_fonts import FontEmbeddingError
@@ -577,6 +579,105 @@ class ResourceBulkDownloadTests(unittest.TestCase):
         result_path.write_bytes(content)
         self.assertEqual(ppt.slide_count(result_path), 1)
         self.assertFalse(materialized.exists())
+
+    def test_bulk_download_and_summary_reject_item_count_over_budget(self):
+        ids = [self.create_resource(f"页{i}") for i in range(3)]
+        with patch.object(resource_files, "BULK_DOWNLOAD_MAX_ITEMS", 2):
+            for mode in ("merged", "separate"):
+                response = self.bulk_download({"resource_ids": ids, "mode": mode})
+                self.assertEqual(response.status_code, 413)
+                self.assertIn("最多", response.json()["detail"])
+            summary = self.client.post("/api/resources/bulk-summary", json={"resource_ids": ids})
+            self.assertEqual(summary.status_code, 413)
+            self.assertIn("最多", summary.json()["detail"])
+        self.assert_downloads_clean()
+        valid = self.bulk_download({"resource_ids": ids[:2], "mode": "separate"})
+        self.assertEqual(valid.status_code, 200, valid.text)
+        self.assert_downloads_clean()
+
+    def test_merged_download_rejects_uncompressed_budget_and_cleans_partial_export(self):
+        first = self.create_resource("甲", ppt_content=self.make_pptx("#c0392b"))
+        second = self.create_resource("乙", ppt_content=self.make_pptx("#2471a3"))
+        with patch.object(resource_files, "BULK_DOWNLOAD_MAX_MERGED_UNCOMPRESSED_BYTES", 64):
+            response = self.bulk_download({"resource_ids": [first, second]})
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertIn("安全上限", response.json()["detail"])
+        self.assert_downloads_clean()
+
+    def test_separate_download_rejects_total_source_bytes_over_budget_and_cleans(self):
+        first = self.create_resource("甲", ppt_content=b"a" * 64)
+        second = self.create_resource("乙", ppt_content=b"b" * 64)
+        with patch.object(resource_files, "BULK_DOWNLOAD_MAX_SOURCE_BYTES", 80):
+            response = self.bulk_download(
+                {"resource_ids": [first, second], "mode": "separate", "format": "pptx"}
+            )
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertIn("总大小", response.json()["detail"])
+        self.assert_downloads_clean()
+
+    def test_merge_core_stops_reading_second_source_at_budget_without_output(self):
+        first_path = self.root / "budget-first.pptx"
+        first_path.write_bytes(self.make_pptx("#27ae60"))
+        second_path = self.root / "budget-second.pptx"
+        second_path.write_bytes(self.make_pptx("#8e44ad"))
+        first_bytes = sum(info.file_size for info in zipfile.ZipFile(first_path).infolist())
+        output = self.root / "budget-output.pptx"
+
+        with self.assertRaises(PptxMergeLimitError) as limited:
+            ppt.merge_pptx_files(
+                [first_path, second_path],
+                output,
+                max_uncompressed_bytes=first_bytes + 1,
+            )
+        self.assertIn("安全上限", str(limited.exception))
+        self.assertFalse(output.exists())
+
+        ppt.merge_pptx_files([first_path, second_path], output, max_sources=2)
+        self.assertTrue(output.is_file())
+        self.assertEqual(ppt.slide_count(output), 2)
+
+    def test_oss_inputs_are_cleaned_per_item_for_separate_zip(self):
+        first = self.create_resource("OSS甲", ppt_content=b"first")
+        second = self.create_resource("OSS乙", ppt_content=b"second")
+        refs = {
+            first: "oss://test/resources/ppt/first.pptx",
+            second: "oss://test/resources/ppt/second.pptx",
+        }
+        for resource_id, ref in refs.items():
+            self.db.execute(
+                "UPDATE resource_versions SET ppt_path = ? WHERE resource_id = ?", (ref, resource_id)
+            )
+        self.db.commit()
+        original_bytes = {refs[first]: b"first-oss", refs[second]: b"second-oss"}
+        materialized: list[Path] = []
+        snapshots: list[tuple[bool, ...]] = []
+
+        def materialize(ref: str) -> Path:
+            path = self.root / f"oss-separate-{len(materialized)}.pptx"
+            path.write_bytes(original_bytes[ref])
+            materialized.append(path)
+            return path
+
+        def normalized(path: Path, _db) -> bytes:
+            snapshots.append(tuple(item.exists() for item in materialized))
+            return path.read_bytes()
+
+        with (
+            patch("app.services.files.oss_storage.materialize", side_effect=materialize),
+            patch.object(resource_files, "normalized_pptx_bytes", side_effect=normalized),
+        ):
+            response = self.bulk_download(
+                {"resource_ids": [first, second], "mode": "separate", "format": "pptx"}
+            )
+
+        archive = self.archive(response)
+        with archive:
+            self.assertEqual(archive.read("OSS甲_v1.pptx"), b"first-oss")
+            self.assertEqual(archive.read("OSS乙_v1.pptx"), b"second-oss")
+        self.assertEqual(snapshots, [(True,), (False, True)])
+        self.assertEqual(len(materialized), 2)
+        self.assertTrue(all(not item.exists() for item in materialized))
+        self.assert_downloads_clean()
 
 
 if __name__ == "__main__":

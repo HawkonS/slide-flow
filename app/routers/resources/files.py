@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.permissions import can_manage_resource
+from app.core.permissions import manageable_resource_ids
 from app.core.fonts import FontResolutionError
 from app.core.ppt import merge_pptx_files
+from app.core.ppt_modules.merge import PptxMergeLimitError
 from app.core.permissions import can_view_resource
 from app.core.permissions import require_user
 from app.routers.dependencies import (
@@ -60,6 +62,38 @@ _T = TypeVar("_T")
 
 _PNG_DOWNLOAD_MAX_EDGES = {"4k": 4096, "2k": 2048, "1080p": 1920, "720p": 1280}
 _PPTX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+# Bound synchronous batch exports before they can pin hundreds of megabytes in
+# a worker (and in the browser, which receives the whole response as a Blob).
+# 200 single-page resources / 256 MB is well above normal "small batch" usage;
+# callers over the budget get a 413 with a user-displayable Chinese message.
+BULK_DOWNLOAD_MAX_ITEMS = 200
+BULK_DOWNLOAD_MAX_SOURCE_BYTES = 256 * 1024 * 1024
+BULK_DOWNLOAD_MAX_MERGED_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+
+
+def _format_bulk_limit(value: int) -> str:
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):g} MB"
+    if value >= 1024:
+        return f"{value / 1024:g} KB"
+    return f"{value} 字节"
+
+
+def _charge_source_bytes(spent: int, path: Path) -> int:
+    """Account for one source file before reading it; fail fast when over budget."""
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise HTTPException(409, "素材文件无法读取，未生成不完整下载") from exc
+    total = spent + max(0, int(size))
+    if total > BULK_DOWNLOAD_MAX_SOURCE_BYTES:
+        raise HTTPException(
+            413,
+            "所选素材文件总大小超过安全上限"
+            f"（{_format_bulk_limit(BULK_DOWNLOAD_MAX_SOURCE_BYTES)}），请减少选择数量后分批下载",
+        )
+    return total
 
 
 def _cleanup_oss_materialized(endpoint: Callable[..., _T]) -> Callable[..., _T]:
@@ -220,12 +254,47 @@ def _load_manageable_entries(
     resource_ids: list[int],
     user: sqlite3.Row,
 ) -> list[tuple[sqlite3.Row, sqlite3.Row]]:
+    if len(resource_ids) > BULK_DOWNLOAD_MAX_ITEMS:
+        raise HTTPException(
+            413,
+            f"一次最多批量下载 {BULK_DOWNLOAD_MAX_ITEMS} 项素材，请减少选择数量后分批下载",
+        )
+    if not resource_ids:
+        return []
+
+    placeholders = ",".join("?" for _ in resource_ids)
+    params = tuple(resource_ids)
+    resource_rows = {
+        int(row["id"]): row
+        for row in db.execute(
+            f"SELECT * FROM resources WHERE id IN ({placeholders}) AND deleted_at IS NULL",
+            params,
+        )
+    }
+    manageable_ids = manageable_resource_ids(db, user)
+    version_rows = {
+        int(row["resource_id"]): row
+        for row in db.execute(
+            f"""
+            SELECT v.* FROM resource_versions v
+            JOIN resources r ON r.id = v.resource_id AND r.current_version = v.version_no
+            WHERE v.resource_id IN ({placeholders}) AND v.deleted_at IS NULL
+            """,
+            params,
+        )
+    }
+
     entries: list[tuple[sqlite3.Row, sqlite3.Row]] = []
     for resource_id in resource_ids:
-        resource = _resource_row(db, resource_id)
-        if not can_manage_resource(db, resource, user):
+        resource = resource_rows.get(resource_id)
+        if resource is None:
+            raise HTTPException(404, "资源不存在或已删除")
+        if resource_id not in manageable_ids:
             raise HTTPException(403, f"无管理权限，不能下载素材「{resource['name']}」")
-        entries.append((resource, _version_row(db, resource_id)))
+        version = version_rows.get(resource_id)
+        if version is None:
+            raise HTTPException(404, "版本不存在或已删除")
+        entries.append((resource, version))
     return entries
 
 
@@ -289,30 +358,39 @@ def _build_separate_archive(
         [{"name": resource["name"], "version_no": version["version_no"]} for resource, version in entries]
     )
     archive_path = _new_export_path(".zip")
+    source_bytes = 0
     try:
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
             if payload.format == "png":
                 for (resource, version), archive_name in zip(entries, archive_names):
-                    png_path = _resource_file_abs(version["png_path"])
-                    if png_path is None or not png_path.is_file():
-                        raise HTTPException(409, f"素材「{resource['name']}」的预览 PNG 不存在，未生成不完整下载")
-                    member_name = archive_name.removesuffix(".pptx") + f"_{payload.resolution}.png"
-                    archive.writestr(member_name, _png_download_bytes(png_path, payload.resolution))
+                    # Keep only one OSS-materialized source alive at a time: an
+                    # outer request scope would retain every downloaded source
+                    # until the ZIP response had finished.
+                    with materialization_scope():
+                        png_path = _resource_file_abs(version["png_path"])
+                        if png_path is None or not png_path.is_file():
+                            raise HTTPException(409, f"素材「{resource['name']}」的预览 PNG 不存在，未生成不完整下载")
+                        source_bytes = _charge_source_bytes(source_bytes, png_path)
+                        member_name = archive_name.removesuffix(".pptx") + f"_{payload.resolution}.png"
+                        content = _png_download_bytes(png_path, payload.resolution)
+                    archive.writestr(member_name, content)
             else:
                 for (resource, version), archive_name in zip(entries, archive_names):
-                    ppt_path = _resource_file_abs(version["ppt_path"])
-                    if ppt_path is None or not ppt_path.is_file():
-                        raise HTTPException(409, f"素材「{resource['name']}」的 PPT 文件不存在，未生成不完整下载")
-                    font_names = _json_loads(version["font_names"], [])
-                    try:
-                        if payload.format == "pptx-embedded":
-                            content = embed_fonts_in_pptx(ppt_path, db, font_names)
-                            member_name = archive_name.removesuffix(".pptx") + "_embedded_fonts.pptx"
-                        else:
-                            content = normalized_pptx_bytes(ppt_path, db)
-                            member_name = archive_name
-                    except FontResolutionError as exc:
-                        raise HTTPException(422, f"「{resource['name']}」：{exc}") from exc
+                    with materialization_scope():
+                        ppt_path = _resource_file_abs(version["ppt_path"])
+                        if ppt_path is None or not ppt_path.is_file():
+                            raise HTTPException(409, f"素材「{resource['name']}」的 PPT 文件不存在，未生成不完整下载")
+                        source_bytes = _charge_source_bytes(source_bytes, ppt_path)
+                        font_names = _json_loads(version["font_names"], [])
+                        try:
+                            if payload.format == "pptx-embedded":
+                                content = embed_fonts_in_pptx(ppt_path, db, font_names)
+                                member_name = archive_name.removesuffix(".pptx") + "_embedded_fonts.pptx"
+                            else:
+                                content = normalized_pptx_bytes(ppt_path, db)
+                                member_name = archive_name
+                        except FontResolutionError as exc:
+                            raise HTTPException(422, f"「{resource['name']}」：{exc}") from exc
                     archive.writestr(member_name, content)
                 if payload.format == "zip":
                     all_font_names, all_missing_fonts = _bulk_font_info(entries)
@@ -331,16 +409,25 @@ def _build_merged_export(
 ) -> tuple[Path, str, str]:
     """按传入顺序把所选素材的当前版本合并为一份 PPT（或含字体的 ZIP）。"""
     input_paths: list[Path] = []
+    source_bytes = 0
     for resource, version in entries:
         ppt_path = _resource_file_abs(version["ppt_path"])
         if ppt_path is None or not ppt_path.is_file():
             raise HTTPException(409, f"素材「{resource['name']}」的 PPT 文件不存在，未生成不完整下载")
+        source_bytes = _charge_source_bytes(source_bytes, ppt_path)
         input_paths.append(ppt_path)
     font_names, missing_fonts = _bulk_font_info(entries)
     merged_path = _new_export_path(".pptx")
     try:
         try:
-            merge_pptx_files(input_paths, merged_path)
+            merge_pptx_files(
+                input_paths,
+                merged_path,
+                max_sources=BULK_DOWNLOAD_MAX_ITEMS,
+                max_uncompressed_bytes=BULK_DOWNLOAD_MAX_MERGED_UNCOMPRESSED_BYTES,
+            )
+        except PptxMergeLimitError as exc:
+            raise HTTPException(413, str(exc)) from exc
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             raise HTTPException(422, "所选素材无法合并为 PPT，未生成不完整下载") from exc
 

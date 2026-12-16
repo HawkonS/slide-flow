@@ -133,10 +133,16 @@ def show_versions(
     if not can_view_show(db, row, user):
         raise HTTPException(403, "无可见权限")
     series_id = row["series_id"]
-    version_rows = db.execute(
-        "SELECT * FROM shows WHERE series_id = ? ORDER BY version_no DESC",
-        (series_id,),
-    ).fetchall()
+    if series_id:
+        version_rows = db.execute(
+            "SELECT * FROM shows WHERE series_id = ? ORDER BY version_no DESC",
+            (series_id,),
+        ).fetchall()
+    else:
+        # Legacy rows without a series id are standalone, matching the
+        # ``legacy:<id>`` grouping used by catalog listing and show merging.
+        # An empty series_id must never match every other legacy show.
+        version_rows = [row]
     versions = []
     for vrow in version_rows:
         if not can_view_show(db, vrow, user):

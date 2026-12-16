@@ -310,6 +310,35 @@ class ShowMergeTests(unittest.TestCase):
         self.assertEqual(response.json()["merge"]["source_share_count"], 2)
         self.assertEqual(response.json()["merge"]["source_active_share_count"], 1)
 
+    def test_versions_endpoint_keeps_legacy_rows_without_series_id_isolated(self):
+        first = self.insert_show(self.alice, [self.r1], name="旧放映 A", series_id="")
+        second = self.insert_show(self.alice, [self.r3], name="旧放映 B", series_id="")
+        series_v1 = self.insert_show(
+            self.alice, [self.r1], name="系列放映 v1", series_id="real-series", version_no=1
+        )
+        series_v2 = self.insert_show(
+            self.alice, [self.r2], name="系列放映 v2", series_id="real-series", version_no=2
+        )
+
+        first_response = self.client.get(f"/api/shows/{first}/versions")
+        self.assertEqual(first_response.status_code, 200, first_response.text)
+        self.assertEqual(
+            [(item["id"], item["name"]) for item in first_response.json()["versions"]],
+            [(first, "旧放映 A")],
+        )
+        second_response = self.client.get(f"/api/shows/{second}/versions")
+        self.assertEqual(second_response.status_code, 200, second_response.text)
+        self.assertEqual(
+            [item["id"] for item in second_response.json()["versions"]], [second]
+        )
+        # Real series members must continue to be grouped by series_id, newest first.
+        series_response = self.client.get(f"/api/shows/{series_v1}/versions")
+        self.assertEqual(series_response.status_code, 200, series_response.text)
+        self.assertEqual(
+            [item["id"] for item in series_response.json()["versions"]],
+            [series_v2, series_v1],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
