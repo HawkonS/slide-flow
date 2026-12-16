@@ -21,35 +21,37 @@ import { ResourcePicker } from "@/components/show/ResourcePicker";
 interface ResourceMergeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 当前打开的素材：合并后会被并入所选素材并删除 */
   target: Resource | null;
   onSuccess?: (resource: Resource) => void;
 }
 
 export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: ResourceMergeDialogProps) {
   const queryClient = useQueryClient();
-  const [sourceId, setSourceId] = React.useState<number | null>(null);
+  const [selectedId, setSelectedId] = React.useState<number | null>(null);
   const [confirmed, setConfirmed] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
-    setSourceId(null);
+    setSelectedId(null);
     setConfirmed(false);
   }, [open, target?.id]);
 
-  const { data: sourceData } = useQuery({
-    queryKey: ["resource", sourceId, "merge-source"],
-    queryFn: () => api<{ resource: Resource }>(`/api/resources/${sourceId}`),
-    enabled: open && sourceId !== null,
+  const { data: selectedData } = useQuery({
+    queryKey: ["resource", selectedId, "merge-target"],
+    queryFn: () => api<{ resource: Resource }>(`/api/resources/${selectedId}`),
+    enabled: open && selectedId !== null,
     staleTime: 15_000,
   });
-  const source = sourceData?.resource ?? null;
-  const versionCount = source?.version_count ?? source?.versions?.length ?? 1;
+  const selected = selectedData?.resource ?? null;
+  const currentVersionCount = target?.version_count ?? target?.versions?.length ?? 1;
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!target || sourceId === null) throw new Error("未选择来源素材");
-      return mergeResource(target.id, {
-        source_resource_id: sourceId,
+      if (!target || selectedId === null) throw new Error("未选择要并入的素材");
+      // 选中的素材是保留目标，当前打开的素材是来源。
+      return mergeResource(selectedId, {
+        source_resource_id: target.id,
         confirm_source_deletion: true,
       });
     },
@@ -62,7 +64,7 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
       queryClient.invalidateQueries({ queryKey: ["home", "pins"] });
       const merged = result.merge;
       toast.success(
-        `已把《${merged.source_name}》的 ${merged.source_version_count} 个版本并入当前素材，来源素材已移除`,
+        `已把《${merged.source_name}》的 ${merged.source_version_count} 个版本并入《${result.resource.name}》，当前素材已移除`,
       );
       onOpenChange(false);
       onSuccess?.(result.resource);
@@ -70,13 +72,13 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
     onError: (error: Error) => toast.error(error.message || "合并素材失败"),
   });
 
-  const handleSourceChange = (ids: number[]) => {
+  const handleSelectedChange = (ids: number[]) => {
     const next = ids[0] ?? null;
     if (next !== null && next === target?.id) {
-      toast.error("不能把素材合并到自身");
+      toast.error("不能选择当前素材作为合并目标");
       return;
     }
-    setSourceId(next);
+    setSelectedId(next);
     setConfirmed(false);
   };
 
@@ -95,26 +97,26 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
             覆盖迭代
           </DialogTitle>
           <DialogDescription>
-            选择另一个单页素材，把它的全部版本并入当前素材。当前素材的名称、权限、标签和已有版本保持不变；来源素材会从素材库移除。
+            选择要保留的素材作为合并目标。当前素材的全部版本会并入所选素材，当前素材随后从素材库移除；所选素材的名称、权限、标签和已有版本保持不变。
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
           <div className="rounded-lg border bg-muted/30 px-3 py-2 text-sm">
-            <span className="text-muted-foreground">当前素材：</span>
+            <span className="text-muted-foreground">当前素材（将并入所选素材）：</span>
             <span className="font-medium">{target.name}</span>
-            <span className="ml-2 text-xs text-muted-foreground">v{target.current_version} · {target.version_count ?? target.versions?.length ?? 1} 个版本</span>
+            <span className="ml-2 text-xs text-muted-foreground">v{target.current_version} · {currentVersionCount} 个版本</span>
           </div>
 
           <section className="flex min-h-0 flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">1. 选择来源素材</h3>
-              <span className="text-xs text-muted-foreground">仅列出你有管理权限的素材；合并后来源素材会消失</span>
+              <h3 className="text-sm font-semibold">1. 选择要并入的素材（合并后保留）</h3>
+              <span className="text-xs text-muted-foreground">仅列出你有管理权限的素材；当前素材会从素材库移除</span>
             </div>
             <div className="h-[360px] min-h-[280px] overflow-hidden rounded-lg border">
               <ResourcePicker
-                value={sourceId !== null ? [sourceId] : []}
-                onChange={handleSourceChange}
+                value={selectedId !== null ? [selectedId] : []}
+                onChange={handleSelectedChange}
                 showSelectedSidebar={false}
                 showDensitySwitch={false}
                 sortable={false}
@@ -125,22 +127,22 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
             </div>
           </section>
 
-          {source && (
+          {selected && (
             <section className="rounded-lg border border-amber-300 bg-amber-50/70 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="space-y-1">
                   <p className="flex flex-wrap items-center gap-2 font-medium">
-                    《{source.name}》
+                    《{selected.name}》将保留
                     <Badge variant="outline" className="h-5 border-amber-400 px-1.5 text-[10px] text-amber-800">
-                      {versionCount} 个版本
+                      接收 {currentVersionCount} 个版本
                     </Badge>
                   </p>
                   <p className="text-xs leading-5">
-                    来源素材的全部版本会追加到当前素材，来源的最新版本成为当前素材的当前版本；来源素材随后从素材库移除。
+                    当前《{target.name}》的全部版本会追加到《{selected.name}》，当前素材的最新版会成为所选素材的当前版本；当前素材随后从素材库移除。
                   </p>
                   <p className="text-xs leading-5">
-                    引用来源素材的放映页面会改为引用当前素材，来源的分享链接会改为指向当前素材，置顶会转移到当前素材。
+                    引用当前素材的放映页面会改为引用《{selected.name}》，当前素材的分享链接会改为指向它，置顶会转移到它。
                   </p>
                   <p className="text-xs leading-5">
                     如果某个放映同时包含这两个素材，合并会被阻止；请先在放映中移除其中一页。
@@ -154,10 +156,12 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
             <Checkbox
               checked={confirmed}
               onCheckedChange={(value) => setConfirmed(value === true)}
-              disabled={!source || mutation.isPending}
+              disabled={!selected || mutation.isPending}
               className="mt-0.5"
             />
-            <span>我确认把来源素材的全部版本并入当前素材，并删除来源素材；此操作不能恢复。</span>
+            <span>
+              我确认把当前素材《{target.name}》的全部版本并入所选素材，并删除当前素材；此操作不能恢复。
+            </span>
           </label>
         </div>
 
@@ -165,11 +169,11 @@ export function ResourceMergeDialog({ open, onOpenChange, target, onSuccess }: R
           <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
           <Button
             variant="destructive"
-            disabled={!source || !confirmed || mutation.isPending}
+            disabled={!selected || !confirmed || mutation.isPending}
             onClick={() => mutation.mutate()}
           >
             {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-            确认合并并删除来源素材
+            确认并入所选素材
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -680,10 +680,10 @@ export function ResourceDetailPage() {
         open={mergeOpen}
         onOpenChange={(open) => closeAndRefresh(open, setMergeOpen)}
         target={resource}
-        onSuccess={() => {
-          selectVersion("latest");
-          void queryClient.invalidateQueries({ queryKey: ["resource-detail", resourceKey] });
+        onSuccess={(mergedTarget) => {
+          void queryClient.invalidateQueries({ queryKey: ["resource-detail"] });
           void queryClient.invalidateQueries({ queryKey: ["resources"] });
+          navigate({ pathname: `/resources/${encodeURIComponent(mergedTarget.detail_token)}`, search: "", hash: location.hash }, { replace: true, state: location.state });
         }}
       />
       <ResourceDownloadDialog open={downloadCtx != null} onOpenChange={(open) => { if (!open) setDownloadCtx(null); }} resource={downloadCtx?.resource ?? null} version={downloadCtx?.version ?? null} />
