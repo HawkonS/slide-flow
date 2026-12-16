@@ -127,6 +127,7 @@ class ApplicationArchitectureTests(unittest.TestCase):
             ("GET", "/api/resources/pick-ids", "pick_resources_all_ids"),
             ("POST", "/api/resources/bulk-summary", "bulk_resource_summary"),
             ("POST", "/api/resources/bulk-download", "bulk_download_resources"),
+            ("POST", "/api/resources/duplicates/merge", "merge_resource_duplicates"),
             ("DELETE", "/api/resources/batch", "batch_delete_resources"),
         ):
             with self.subTest(method=method, path=path):

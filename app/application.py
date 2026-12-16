@@ -83,7 +83,7 @@ def create_app() -> FastAPI:
     for module in (pages, config, model_connections, system, auth, user_center, users, fonts, tags, departments, download_records, notifications):
         app.include_router(module.router, prefix="/api", tags=[module.__name__.rsplit(".", 1)[-1]])
     for module in (
-        resource_import, resource_shares, show_shares, resource_queries, resource_mutations, resource_remarks, resource_files, resource_duplicates, resource_title_sync,
+        resource_import, resource_shares, show_shares, resource_duplicates, resource_queries, resource_mutations, resource_remarks, resource_files, resource_title_sync,
         templates, show_catalog, show_versions, show_remarks, show_downloads,
         ai_tagging, downloads, task_events, presentation, tasks,
         renderer_font_tasks,
