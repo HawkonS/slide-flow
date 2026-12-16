@@ -87,16 +87,40 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
   unauthorizedHandler = fn;
 }
 
+/**
+ * Keep every API request on this origin and re-encode path/query data.
+ * Callers interpolate ids into paths and pass user filters as params, so
+ * encoding each segment prevents that text from changing the URL origin.
+ */
+export function sanitizeApiUrl(url: string): string {
+  const queryIndex = url.indexOf("?");
+  const pathname = queryIndex === -1 ? url : url.slice(0, queryIndex);
+  const search = queryIndex === -1 ? "" : url.slice(queryIndex + 1);
+  if (!pathname.startsWith("/api/")) throw new Error("接口地址必须为站内路径");
+  const segments = pathname.slice(1).split("/").map((segment) => {
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); }
+    catch { /* Encode malformed escapes as literal text. */ }
+    if (decoded === "." || decoded === "..") throw new Error("接口地址不能包含相对路径");
+    return encodeURIComponent(decoded);
+  });
+  const safePath = "/" + segments.join("/");
+  if (!search) return safePath;
+  const safeQuery = [...new URLSearchParams(search)]
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+    .join("&");
+  return safeQuery ? `${safePath}?${safeQuery}` : safePath;
+}
+
 function buildUrl(path: string, params?: FetchOptions["params"]) {
-  if (!params) return path;
   const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
+  for (const [k, v] of Object.entries(params ?? {})) {
     if (v === undefined || v === null) continue;
     sp.append(k, String(v));
   }
   const qs = sp.toString();
-  if (!qs) return path;
-  return path.includes("?") ? `${path}&${qs}` : `${path}?${qs}`;
+  const url = !qs ? path : path.includes("?") ? `${path}&${qs}` : `${path}?${qs}`;
+  return sanitizeApiUrl(url);
 }
 
 export async function api<T = unknown>(

@@ -22,6 +22,29 @@ test('transport failures stay distinguishable from application failures', async 
   await assert.rejects(api('/api/shows'), error => !(error instanceof ApiTransportError) && !error.message.includes('Internal'));
 });
 
+test('API requests stay on this origin and encode path and query data', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let requested = '';
+  globalThis.fetch = async (url) => { requested = String(url); return Response.json({ ok: true }); };
+
+  await api('/api/shows/42?scope=mine');
+  assert.equal(requested, '/api/shows/42?scope=mine');
+  await api('/api/notifications/task%3A1/read');
+  assert.equal(requested, '/api/notifications/task%3A1/read');
+  await api('/api/shows/42', { params: { search: 'a&b=c d', page: 2 } });
+  assert.equal(requested, '/api/shows/42?search=a%26b%3Dc%20d&page=2');
+  await api('/api/..\\admin');
+  assert.equal(requested, '/api/..%5Cadmin');
+
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ ok: true }); };
+  for (const target of ['https://evil.test/api/me', '//evil.test/api/me', '/api/../admin', '/api/%2e%2e/admin', 'javascript:alert(1)']) {
+    await assert.rejects(api(target), /接口地址/);
+  }
+  assert.equal(calls, 0);
+});
+
 test('upload failures distinguish a broken connection from a server response', async t => {
   const originalXhr = globalThis.XMLHttpRequest;
   class FakeXHR {

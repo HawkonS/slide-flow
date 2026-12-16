@@ -127,8 +127,9 @@ async function handle(req, res) {
 
 before(async () => {
   server = http.createServer((req, res) => void handle(req, res).catch((error) => {
+    console.error(error);
     res.writeHead(500);
-    res.end(String(error));
+    res.end('Internal Server Error');
   }));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = 'http://127.0.0.1:' + server.address().port;
