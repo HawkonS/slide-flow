@@ -216,6 +216,23 @@ class AiTaggingApplyTests(unittest.TestCase):
         )
         self.assertTrue(applied_result["tags_applied"])
 
+    def test_batch_apply_does_not_expose_unexpected_error_text(self):
+        from app.services.ai_tagging import batch_apply_tagging_results
+
+        with patch(
+            "app.services.ai_tagging.apply_tagging_result",
+            side_effect=RuntimeError("sqlite failed at /srv/private/secret.db"),
+        ):
+            response = batch_apply_tagging_results(self.db, self.user, [20])
+
+        self.assertEqual(response["applied"], 0)
+        self.assertEqual(response["failed"], 1)
+        self.assertEqual(
+            response["errors"],
+            [{"task_id": 20, "message": "写入标签失败，请稍后重试"}],
+        )
+        self.assertNotIn("secret", json.dumps(response, ensure_ascii=False))
+
     def test_apply_pending_only_targets_completed_unapplied_tasks(self):
         from app.services.ai_tagging import apply_pending_tagging_results
 

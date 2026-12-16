@@ -332,9 +332,9 @@ def _post_chat_completion(
 
 # A process has one asyncio loop in production.  Keeping a cache per loop
 # makes tests/reloads safe while still sharing keep-alive connections for the
-# whole life of the worker.  The credential hash is part of the key: rotating
-# a key or changing a base URL can never reuse a client authenticated with the
-# previous credential.
+# whole life of the worker.  The credential itself is part of the in-process
+# key: rotating a key or changing a base URL can never reuse a client
+# authenticated with the previous credential.  It is never persisted or logged.
 _async_clients: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -346,7 +346,7 @@ async def _get_async_client(base_url: str, api_key: str) -> httpx.AsyncClient:
         _async_clients[loop] = cache
     key = (
         normalize_base_url(base_url),
-        hashlib.sha256(api_key.encode("utf-8")).hexdigest(),
+        api_key,
     )
     client = cache.get(key)
     if client is not None and not client.is_closed:

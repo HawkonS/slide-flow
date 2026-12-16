@@ -15,6 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
 from app.config import settings
@@ -753,8 +754,24 @@ def create_tagging_tasks(
 
 
 def _error_text(exc: Exception) -> str:
-    detail = getattr(exc, "detail", None)
-    return str(detail or exc or "处理失败")
+    # Batch results are returned to the caller one error at a time.  Never echo
+    # arbitrary exception text there: unexpected database or filesystem errors
+    # can include internal paths or SQL.  Keep only fixed, user-facing messages.
+    if isinstance(exc, HTTPException):
+        if exc.status_code == 404:
+            return "目标素材或版本不存在"
+        if exc.status_code == 403:
+            return "无权操作该素材"
+        return "写入标签失败，请稍后重试"
+    if isinstance(exc, TaggingConflictError):
+        return "标签已在识别期间发生变化，请重新识别或重试"
+    if isinstance(exc, PermissionError):
+        return "无权执行此操作"
+    if isinstance(exc, LookupError):
+        return "标注任务不存在"
+    if isinstance(exc, ValueError):
+        return "标注任务内容不符合要求，无法写入"
+    return "写入标签失败，请稍后重试"
 
 
 def _apply_suggestions_to_resource(
