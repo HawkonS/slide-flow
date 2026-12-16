@@ -44,7 +44,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 
-async function fixture(t, { delay = 0, failConfig = false, draft, emptyDefaults = false } = {}) {
+async function fixture(t, { delay = 0, failConfig = false, draft, emptyDefaults = false, resourceTagGroups, resourceCustomTags = false } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 1000 } });
   t.after(() => context.close());
   if (draft) await context.addInitScript(value => localStorage.setItem('slide-flow.show-create-draft.1', JSON.stringify(value)), draft);
@@ -67,7 +67,7 @@ async function fixture(t, { delay = 0, failConfig = false, draft, emptyDefaults 
         const values = ids.map(id => definitions[domain][id - 1]);
         return [{ resource: 'resource_tags', user: 'user_tags' }[domain] || domain, ['subject', 'status'].includes(domain) ? values[0] ?? null : values];
       }))]));
-      return json({ site_name: 'Slide Flow', tag_defaults, resource_custom_tags: false, user_custom_tags: false });
+      return json({ site_name: 'Slide Flow', tag_defaults, resource_custom_tags: resourceCustomTags, user_custom_tags: false });
     }
     if (p === '/api/admin/tag-defaults') {
       if (request.method() === 'PATCH') for (const change of request.postDataJSON().changes) rules[change.scene][change.domain] = change.tag_ids;
@@ -76,6 +76,9 @@ async function fixture(t, { delay = 0, failConfig = false, draft, emptyDefaults 
     const match = p.match(/^\/api\/(admin\/)?(?:(subject|status|user)-)?tags$/);
     if (match) {
       const domain = match[2] || 'resource';
+      if (domain === 'resource' && resourceTagGroups) {
+        return json({ tags: resourceTagGroups.flatMap(group => group.tags), groups: resourceTagGroups, can_create: true });
+      }
       const items = tags(domain).map(tag => ({ ...tag, default_scopes: scenes.filter(s => rules[s.id][domain]?.includes(tag.id)).map(s => s.id) }));
       return json({ tags: items, groups: [{ category: domain, tags: items }], can_create: true });
     }
@@ -104,6 +107,23 @@ async function until(check) {
   assert.fail('Timed out waiting for expected state');
 }
 const last = (requests, p) => requests.filter(r => r.p === p).at(-1)?.query;
+
+async function assertPopoverNotClipped(popover) {
+  const clippingAncestors = await popover.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const clipped = [];
+    for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (!/(auto|scroll|hidden|clip)/.test(`${style.overflow}${style.overflowX}${style.overflowY}`)) continue;
+      const bounds = node.getBoundingClientRect();
+      if (bounds.top > rect.top || bounds.bottom < rect.bottom || bounds.left > rect.left || bounds.right < rect.right) {
+        clipped.push(node.className);
+      }
+    }
+    return clipped;
+  });
+  assert.deepEqual(clippingAncestors, [], 'tag popover must not be clipped by dialog scroll containers');
+}
 
 for (const [routePath, apiPath, placeholder, usesSession = false] of [
   ['/resources', '/api/resources', '搜索标题、关键词'],
@@ -276,6 +296,76 @@ test('editing an existing show does not apply new-form metadata', async t => {
   await page.getByRole('menuitem', { name: '编辑信息', exact: true }).click();
   await until(async () => (await page.locator('#show-subject').textContent())?.includes('市场'));
   assert.ok(await page.getByRole('dialog').getByRole('combobox').filter({ hasText: '草稿' }).count());
+});
+
+test('show edit tag popover escapes the dialog scroll container and scrolls to every tag', async t => {
+  const resourceTagGroups = [{
+    category: '产品',
+    tags: Array.from({ length: 12 }, (_, i) => ({
+      id: 1000 + i,
+      name: `product-tag-${i + 1}`,
+      label: `分类标签 ${i + 1}`,
+      sort_order: i,
+      usage_count: 1,
+      default_scopes: [],
+    })),
+  }];
+  const { page } = await fixture(t, { resourceTagGroups });
+  await page.goto(origin + '/manage/shows');
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '编辑信息', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑信息' });
+  await dialog.waitFor();
+  await dialog.getByPlaceholder('输入后按回车或空格添加').click();
+  const popover = page.getByRole('dialog', { name: '标签候选项' });
+  await popover.waitFor();
+  await popover.getByRole('button', { name: /^分类标签 1\b/ }).waitFor();
+
+  await assertPopoverNotClipped(popover);
+  const bounds = await popover.boundingBox();
+  assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 1000, 'tag popover stays inside the viewport');
+
+  const lastTag = popover.getByRole('button', { name: /^分类标签 12\b/ });
+  await lastTag.scrollIntoViewIfNeeded();
+  const lastTagIsHit = await lastTag.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(hit && el.contains(hit));
+  });
+  assert.equal(lastTagIsHit, true, 'last tag is visible after scrolling inside the popover');
+  await lastTag.click();
+  await dialog.getByText('分类标签 12', { exact: true }).waitFor();
+  await popover.getByText('已选 1 项', { exact: true }).waitFor();
+  await dialog.getByRole('heading', { name: '编辑信息', exact: true }).click();
+  await popover.waitFor({ state: 'hidden' });
+});
+
+test('free-input tag suggestions also escape the dialog and add a tag', async t => {
+  const resourceTagGroups = [{
+    category: '产品',
+    tags: Array.from({ length: 8 }, (_, i) => ({
+      id: 2000 + i,
+      name: `free-tag-${i + 1}`,
+      label: `自由标签 ${i + 1}`,
+      sort_order: i,
+      usage_count: 1,
+      default_scopes: [],
+    })),
+  }];
+  const { page } = await fixture(t, { resourceTagGroups, resourceCustomTags: true });
+  await page.goto(origin + '/manage/shows');
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '编辑信息', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑信息' });
+  await dialog.waitFor();
+  await dialog.getByPlaceholder('输入后按回车或空格添加').click();
+  const popover = page.getByRole('dialog', { name: '标签建议' });
+  await popover.waitFor();
+  await assertPopoverNotClipped(popover);
+  await popover.getByRole('button', { name: /^自由标签 1\b/ }).dispatchEvent('mousedown');
+  await dialog.getByText('自由标签 1', { exact: true }).waitFor();
+  await dialog.getByRole('heading', { name: '编辑信息', exact: true }).click();
+  await popover.waitFor({ state: 'hidden' });
 });
 
 test('late new-form defaults do not overwrite user choices', async t => {

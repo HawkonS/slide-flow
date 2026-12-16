@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, Tags, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -141,22 +142,6 @@ export function TagInput(props: TagInputProps) {
   );
 }
 
-function useClickOutside(
-  ref: React.RefObject<HTMLElement>,
-  handler: () => void,
-  enabled: boolean,
-) {
-  React.useEffect(() => {
-    if (!enabled) return;
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current) return;
-      if (!ref.current.contains(e.target as Node)) handler();
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [ref, handler, enabled]);
-}
-
 function labelOf(tagName: string, groups: PresetTagGroup[]): string | null {
   for (const g of groups) {
     const t = g.tags.find((x) => x.name === tagName);
@@ -186,20 +171,10 @@ function PresetSelectorTagInput({
   disabled,
   className,
 }: PresetSelectorProps) {
-  const containerRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [entry, setEntry] = React.useState("");
   const [open, setOpen] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState<Record<string, boolean>>({});
-
-  useClickOutside(
-    containerRef,
-    () => {
-      setOpen(false);
-      setEntry("");
-    },
-    open,
-  );
 
   const removeTag = (tag: string) => {
     onChange(value.filter((t) => t !== tag));
@@ -277,194 +252,210 @@ function PresetSelectorTagInput({
   };
 
   return (
-    <div ref={containerRef} className={cn("relative", className)}>
-      <div
-        className={cn(
-          "flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 text-sm ring-offset-background transition-colors",
-          open
-            ? "border-ring ring-[3px] ring-ring/25"
-            : "focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25 hover:border-ring/60",
-          disabled && "cursor-not-allowed opacity-50",
-        )}
-        onClick={() => {
-          if (disabled) return;
-          setOpen(true);
-          inputRef.current?.focus();
-        }}
-      >
-        {value.length === 0 && !entry && (
-          <Tags className="ml-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        )}
-        {value.map((tag) => (
-          <Badge
-            key={tag}
-            variant="secondary"
-            className="max-w-full gap-1 px-2 py-0.5 font-normal"
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setEntry("");
+      }}
+    >
+      <PopoverAnchor asChild>
+        <div className={cn("relative", className)}>
+          <div
+            className={cn(
+              "flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 text-sm ring-offset-background transition-colors",
+              open
+                ? "border-ring ring-[3px] ring-ring/25"
+                : "focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25 hover:border-ring/60",
+              disabled && "cursor-not-allowed opacity-50",
+            )}
+            onClick={() => {
+              if (disabled) return;
+              setOpen(true);
+              inputRef.current?.focus();
+            }}
           >
-            <span className="max-w-[160px] truncate">
-              {labelOf(tag, groups) ?? tag}
-            </span>
+            {value.length === 0 && !entry && (
+              <Tags className="ml-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            {value.map((tag) => (
+              <Badge
+                key={tag}
+                variant="secondary"
+                className="max-w-full gap-1 px-2 py-0.5 font-normal"
+              >
+                <span className="max-w-[160px] truncate">
+                  {labelOf(tag, groups) ?? tag}
+                </span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!disabled) removeTag(tag);
+                  }}
+                  className="ml-0.5 rounded-sm hover:bg-muted-foreground/20"
+                  aria-label={`移除 ${tag}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ))}
+            <input
+              ref={inputRef}
+              value={entry}
+              onChange={(e) => {
+                setEntry(e.target.value);
+                setOpen(true);
+              }}
+              onKeyDown={handleKeyDown}
+              onFocus={() => setOpen(true)}
+              placeholder={
+                value.length ? "" : placeholder || "搜索并选择标签…"
+              }
+              disabled={disabled}
+              className="min-w-[120px] flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+            />
             <button
               type="button"
               tabIndex={-1}
+              disabled={disabled}
               onClick={(e) => {
                 e.stopPropagation();
-                if (!disabled) removeTag(tag);
+                if (disabled) return;
+                const next = !open;
+                setOpen(next);
+                if (next) inputRef.current?.focus();
               }}
-              className="ml-0.5 rounded-sm hover:bg-muted-foreground/20"
-              aria-label={`移除 ${tag}`}
+              className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+              aria-label={open ? "收起" : "展开"}
+              aria-expanded={open}
             >
-              <X className="h-3 w-3" />
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 transition-transform",
+                  open && "rotate-180",
+                )}
+              />
             </button>
-          </Badge>
-        ))}
-        <input
-          ref={inputRef}
-          value={entry}
-          onChange={(e) => {
-            setEntry(e.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={handleKeyDown}
-          onFocus={() => setOpen(true)}
-          placeholder={
-            value.length ? "" : placeholder || "搜索并选择标签…"
-          }
-          disabled={disabled}
-          className="min-w-[120px] flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-        />
-        <button
-          type="button"
-          tabIndex={-1}
-          disabled={disabled}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (disabled) return;
-            const next = !open;
-            setOpen(next);
-            if (next) inputRef.current?.focus();
-          }}
-          className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          aria-label={open ? "收起" : "展开"}
-        >
-          <ChevronDown
-            className={cn(
-              "h-4 w-4 transition-transform",
-              open && "rotate-180",
-            )}
-          />
-        </button>
-      </div>
-
-      {open && (
-        <div className="absolute left-0 top-full z-[120] mt-1 w-full min-w-[280px] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md">
-          <div className="max-h-[300px] overflow-y-auto p-1">
-            {totalAvailable === 0 ? (
-              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                暂无可选标签
-              </div>
-            ) : filteredGroups.length === 0 ? (
-              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                没有匹配的标签
-              </div>
-            ) : (
-              filteredGroups.map((group) => {
-                // 搜索时强制展开
-                const isCollapsed = !entry && collapsed[group.category];
-                const selectedCount = group.tags.filter((t) =>
-                  value.includes(t.name),
-                ).length;
-                return (
-                  <div key={group.category} className="mb-1 last:mb-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (entry) return; // 搜索时不允许折叠
-                        setCollapsed((prev) => ({
-                          ...prev,
-                          [group.category]: !prev[group.category],
-                        }));
-                      }}
-                      className="flex w-full items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <ChevronDown className="h-3 w-3 shrink-0" />
-                      )}
-                      <span className="flex-1 truncate text-left">
-                        {group.category}
-                      </span>
-                      <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
-                        {selectedCount}/{group.tags.length}
-                      </span>
-                    </button>
-                    {!isCollapsed && (
-                      <div className="mt-0.5">
-                        {group.tags.map((tag) => {
-                          const checked = value.includes(tag.name);
-                          return (
-                            <button
-                              key={tag.id}
-                              type="button"
-                              onMouseDown={(e) => {
-                                // 防止 input 失焦导致面板关闭
-                                e.preventDefault();
-                                toggleTag(tag.name);
-                                inputRef.current?.focus();
-                              }}
+          </div>
+        </div>
+      </PopoverAnchor>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        aria-label="标签候选项"
+        style={{ maxHeight: "min(360px, var(--radix-popover-content-available-height))" }}
+        className="z-[120] flex w-[var(--radix-popover-trigger-width)] min-w-[280px] flex-col overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-md outline-none"
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto p-1">
+          {totalAvailable === 0 ? (
+            <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+              暂无可选标签
+            </div>
+          ) : filteredGroups.length === 0 ? (
+            <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+              没有匹配的标签
+            </div>
+          ) : (
+            filteredGroups.map((group) => {
+              // 搜索时强制展开
+              const isCollapsed = !entry && collapsed[group.category];
+              const selectedCount = group.tags.filter((t) =>
+                value.includes(t.name),
+              ).length;
+              return (
+                <div key={group.category} className="mb-1 last:mb-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (entry) return; // 搜索时不允许折叠
+                      setCollapsed((prev) => ({
+                        ...prev,
+                        [group.category]: !prev[group.category],
+                      }));
+                    }}
+                    className="flex w-full items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    )}
+                    <span className="flex-1 truncate text-left">
+                      {group.category}
+                    </span>
+                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+                      {selectedCount}/{group.tags.length}
+                    </span>
+                  </button>
+                  {!isCollapsed && (
+                    <div className="mt-0.5">
+                      {group.tags.map((tag) => {
+                        const checked = value.includes(tag.name);
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              // 防止 input 失焦导致面板关闭
+                              e.preventDefault();
+                              toggleTag(tag.name);
+                              inputRef.current?.focus();
+                            }}
+                            className={cn(
+                              "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground",
+                              checked && "bg-accent/40",
+                            )}
+                          >
+                            <span
                               className={cn(
-                                "flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                                checked && "bg-accent/40",
+                                "flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border",
+                                checked
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-input bg-background",
                               )}
                             >
-                              <span
-                                className={cn(
-                                  "flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border",
-                                  checked
-                                    ? "border-primary bg-primary text-primary-foreground"
-                                    : "border-input bg-background",
-                                )}
-                              >
-                                {checked && <Check className="h-3 w-3" />}
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {tag.label}
+                            </span>
+                            {tag.label !== tag.name && (
+                              <span className="shrink-0 truncate text-xs text-muted-foreground/70">
+                                {tag.name}
                               </span>
-                              <span className="min-w-0 flex-1 truncate">
-                                {tag.label}
-                              </span>
-                              {tag.label !== tag.name && (
-                                <span className="shrink-0 truncate text-xs text-muted-foreground/70">
-                                  {tag.name}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-          {value.length > 0 && (
-            <div className="flex items-center justify-between gap-2 border-t px-2 py-1.5 text-xs text-muted-foreground">
-              <span>已选 {value.length} 项</span>
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onChange([]);
-                }}
-                className="rounded-sm px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
-              >
-                清空
-              </button>
-            </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
-      )}
-    </div>
+        {value.length > 0 && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t px-2 py-1.5 text-xs text-muted-foreground">
+            <span>已选 {value.length} 项</span>
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onChange([]);
+              }}
+              className="rounded-sm px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
+            >
+              清空
+            </button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -491,12 +482,9 @@ function FreeInputTagInput({
   disabled,
   className,
 }: FreeInputProps) {
-  const containerRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [entry, setEntry] = React.useState("");
   const [open, setOpen] = React.useState(false);
-
-  useClickOutside(containerRef, () => setOpen(false), open);
 
   const tags = value;
 
@@ -573,56 +561,73 @@ function FreeInputTagInput({
 
   const showPanel = open && suggestionGroups.length > 0;
 
+  React.useEffect(() => {
+    // 无候选时浮层不会挂载，关闭状态以免后续出现候选时面板意外弹出。
+    if (open && !showPanel) setOpen(false);
+  }, [open, showPanel]);
+
   return (
-    <div ref={containerRef} className={cn("relative", className)}>
-      <div
-        className={cn(
-          "flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 text-sm ring-offset-background transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25",
-          disabled && "cursor-not-allowed opacity-50",
-        )}
-        onClick={() => {
-          if (disabled) return;
-          setOpen(true);
-          inputRef.current?.focus();
-        }}
-      >
-        {tags.map((tag) => (
-          <Badge
-            key={tag}
-            variant="secondary"
-            className="max-w-full gap-1 px-2 py-0.5 font-normal"
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverAnchor asChild>
+        <div className={cn("relative", className)}>
+          <div
+            className={cn(
+              "flex min-h-10 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 text-sm ring-offset-background transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25",
+              disabled && "cursor-not-allowed opacity-50",
+            )}
+            onClick={() => {
+              if (disabled) return;
+              setOpen(true);
+              inputRef.current?.focus();
+            }}
           >
-            <span className="max-w-[160px] truncate">
-              {labelOf(tag, groups) ?? tag}
-            </span>
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.stopPropagation();
-                removeTag(tag);
-              }}
-              className="ml-0.5 rounded-sm hover:bg-muted-foreground/20"
-              aria-label={`移除 ${tag}`}
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </Badge>
-        ))}
-        <input
-          ref={inputRef}
-          value={entry}
-          onChange={handleInputChange}
-          onKeyDown={handleKeyDown}
-          onFocus={() => setOpen(true)}
-          placeholder={tags.length ? "" : placeholder}
-          disabled={disabled}
-          className="min-w-[120px] flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-        />
-      </div>
+            {tags.map((tag) => (
+              <Badge
+                key={tag}
+                variant="secondary"
+                className="max-w-full gap-1 px-2 py-0.5 font-normal"
+              >
+                <span className="max-w-[160px] truncate">
+                  {labelOf(tag, groups) ?? tag}
+                </span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeTag(tag);
+                  }}
+                  className="ml-0.5 rounded-sm hover:bg-muted-foreground/20"
+                  aria-label={`移除 ${tag}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ))}
+            <input
+              ref={inputRef}
+              value={entry}
+              onChange={handleInputChange}
+              onKeyDown={handleKeyDown}
+              onFocus={() => setOpen(true)}
+              placeholder={tags.length ? "" : placeholder}
+              disabled={disabled}
+              className="min-w-[120px] flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+            />
+          </div>
+        </div>
+      </PopoverAnchor>
       {showPanel && (
-        <div className="absolute left-0 top-full z-[120] mt-1 w-full min-w-[240px] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md">
-          <div className="max-h-[300px] overflow-y-auto p-1">
+        <PopoverContent
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          aria-label="标签建议"
+          style={{ maxHeight: "min(360px, var(--radix-popover-content-available-height))" }}
+          className="z-[120] flex w-[var(--radix-popover-trigger-width)] min-w-[240px] flex-col overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-md outline-none"
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto p-1">
             {suggestionGroups.map((group) => (
               <div key={group.category} className="mb-1 last:mb-0">
                 <div className="px-2 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80">
@@ -650,8 +655,8 @@ function FreeInputTagInput({
               </div>
             ))}
           </div>
-        </div>
+        </PopoverContent>
       )}
-    </div>
+    </Popover>
   );
 }
