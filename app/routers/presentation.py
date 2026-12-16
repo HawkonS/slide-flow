@@ -174,22 +174,60 @@ _offline_snapshots: OrderedDict[tuple, _OfflineAssetSnapshot] = OrderedDict()
 _offline_images: OrderedDict[tuple, bytes] = OrderedDict()
 _OFFLINE_THUMB_CACHE_BYTES = 16 * 1024 * 1024
 _OFFLINE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
+# A manifest touches every slide's metadata, then the image and thumb
+# endpoints touch it again. Object keys are per-upload UUIDs, so remember the
+# HEAD identity (not permissions) briefly to avoid a HEAD storm. The entry is
+# invalidated by TTL; content is still verified by SHA-256 on every read.
+_OFFLINE_SOURCE_CACHE_TTL_SECONDS = 300
+_OFFLINE_SOURCE_CACHE_MAX_ENTRIES = 16384
+_offline_source_cache: OrderedDict[str, tuple[float, tuple]] = OrderedDict()
+
+
+def _reset_offline_source_cache() -> None:
+    with _offline_cache_lock:
+        _offline_source_cache.clear()
+
+
+def _cached_offline_oss_source(ref: str) -> tuple | None:
+    now = time.monotonic()
+    with _offline_cache_lock:
+        cached = _offline_source_cache.get(ref)
+        if cached is None:
+            return None
+        checked_at, source = cached
+        if now - checked_at >= _OFFLINE_SOURCE_CACHE_TTL_SECONDS:
+            _offline_source_cache.pop(ref, None)
+            return None
+        _offline_source_cache.move_to_end(ref)
+        return source
+
+
+def _remember_offline_oss_source(ref: str, source: tuple) -> None:
+    with _offline_cache_lock:
+        _offline_source_cache[ref] = (time.monotonic(), source)
+        _offline_source_cache.move_to_end(ref)
+        while len(_offline_source_cache) > _OFFLINE_SOURCE_CACHE_MAX_ENTRIES:
+            _offline_source_cache.popitem(last=False)
 
 
 def _offline_source_key(row: sqlite3.Row) -> tuple:
     ref = row["offline_png_path"]
     try:
         if is_oss_ref(ref):
-            head = oss_storage._with_endpoint_fallback(
-                "offline image metadata", lambda bucket: bucket.head_object(oss_key(ref))
-            )
-            # Never reuse a validation when the object has no content identity.
-            identity = head.etag or head.server_crc or head.headers.get("x-oss-version-id")
-            if identity is None:
-                raise ValueError("Missing OSS content identity")
-            source = (settings.oss_endpoint, settings.oss_bucket, identity,
-                      head.content_length, head.last_modified, head.server_crc,
-                      head.headers.get("x-oss-version-id"))
+            key = oss_key(ref)
+            source = _cached_offline_oss_source(ref)
+            if source is None:
+                head = oss_storage._with_endpoint_fallback(
+                    "offline image metadata", lambda bucket: bucket.head_object(key)
+                )
+                # Never reuse a validation when the object has no content identity.
+                identity = head.etag or head.server_crc or head.headers.get("x-oss-version-id")
+                if identity is None:
+                    raise ValueError("Missing OSS content identity")
+                source = (settings.oss_endpoint, settings.oss_bucket, identity,
+                          head.content_length, head.last_modified, head.server_crc,
+                          head.headers.get("x-oss-version-id"))
+                _remember_offline_oss_source(ref, source)
         else:
             path = _resource_file_abs(ref)
             if path is None or not path.is_file():

@@ -174,7 +174,7 @@ class RendererPptTaskTests(unittest.TestCase):
             source = render_tasks.refresh_render_task_source_url(self.db, row["task_id"], token)
         self.assertEqual(source["download_url"], "https://bucket/source")
         self.assertEqual(source["slide_count"], 1)
-        signed.assert_called_once_with("oss://bucket/deck.pptx")
+        signed.assert_called_once_with("oss://bucket/deck.pptx", worker=True)
         with self.assertRaises(PermissionError):
             render_tasks.refresh_render_task_source_url(self.db, row["task_id"], "x" * 43)
 

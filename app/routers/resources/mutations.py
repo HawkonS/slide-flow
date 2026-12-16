@@ -129,7 +129,7 @@ async def create_resource(
         with tempfile.TemporaryDirectory(prefix="slide-flow-resource-") as temp_name:
             work_dir = Path(temp_name)
             ppt_path = await save_upload(
-                ppt_file, work_dir, "v1_", stage_oss=True,
+                ppt_file, work_dir, "v1_",
                 max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES,
             )
             _validate_import_ppt_package(ppt_path)
@@ -137,7 +137,7 @@ async def create_resource(
                 raise HTTPException(400, "资源导入只接收单页 PPTX，多页文件请使用「拆分导入」")
             detected_fonts = await asyncio.to_thread(detect_ppt_fonts, ppt_path)
             png_path = await save_upload(
-                png_file, work_dir, "preview_", stage_oss=True,
+                png_file, work_dir, "preview_",
                 max_bytes=RESOURCE_IMPORT_MAX_IMAGE_BYTES,
             ) if png_file else None
             if png_path is not None:
@@ -284,7 +284,7 @@ async def create_resource_version(
                     _validate_ppt_upload(ppt_file)
                     new_ppt = await save_upload(
                         ppt_file, work_dir, f"v{latest['version_no']}_replace_",
-                        stage_oss=True, max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES,
+                        max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES,
                     )
                     _validate_import_ppt_package(new_ppt)
                     if slide_count(new_ppt) > 1:
@@ -300,7 +300,7 @@ async def create_resource_version(
                     _validate_png_upload(png_file)
                     old_paths.append(latest["png_path"])
                     png_path = await save_upload(
-                        png_file, work_dir, "preview_replace_", stage_oss=True,
+                        png_file, work_dir, "preview_replace_",
                         max_bytes=RESOURCE_IMPORT_MAX_IMAGE_BYTES,
                     )
                     _validate_import_image(png_path)
@@ -350,7 +350,7 @@ async def create_resource_version(
     try:
         with tempfile.TemporaryDirectory(prefix=f"slide-flow-resource-{resource_id}-") as temp_name:
             work_dir = Path(temp_name)
-            ppt_path = await save_upload(ppt_file, work_dir, f"v{version_no}_", stage_oss=True)
+            ppt_path = await save_upload(ppt_file, work_dir, f"v{version_no}_")
             if slide_count(ppt_path) > 1:
                 raise HTTPException(400, "版本迭代只接收单页 PPTX")
             detected_fonts = detect_ppt_fonts(ppt_path)
@@ -359,7 +359,7 @@ async def create_resource_version(
             if has_png:
                 assert png_file is not None
                 _validate_png_upload(png_file)
-                png_path = await save_upload(png_file, work_dir, "preview_", stage_oss=True)
+                png_path = await save_upload(png_file, work_dir, "preview_")
                 png_path = _compress_hd_image(png_path)
                 png_ref = persist_asset(png_path, "resources/png")
             elif latest["png_path"]:

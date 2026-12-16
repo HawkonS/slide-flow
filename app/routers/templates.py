@@ -421,7 +421,7 @@ async def create_template(
         with tempfile.TemporaryDirectory(prefix="slide-flow-template-") as temp_name:
             template_dir = Path(temp_name)
             office_path = await save_upload(
-                office_file, template_dir, "office_", stage_oss=True,
+                office_file, template_dir, "office_",
                 max_bytes=TEMPLATE_OFFICE_MAX_BYTES,
             )
             if office_path.suffix.lower() in {".pptx", ".potx", ".ppsx"}:
@@ -437,7 +437,7 @@ async def create_template(
                 _validate_png_upload(png_file)
                 png_path = _rename_template_file(
                     await save_upload(
-                        png_file, template_dir, "preview_", stage_oss=True,
+                        png_file, template_dir, "preview_",
                         max_bytes=TEMPLATE_PREVIEW_MAX_BYTES,
                     ),
                     _template_preview_file_name(series, subject, platform, ratio, template_type),
@@ -534,7 +534,7 @@ async def update_template(
             if office_file is not None and office_file.filename:
                 _validate_office_upload(office_file)
                 new_office = await save_upload(
-                    office_file, template_dir, "office_", stage_oss=True,
+                    office_file, template_dir, "office_",
                     max_bytes=TEMPLATE_OFFICE_MAX_BYTES,
                 )
                 if new_office.suffix.lower() in {".pptx", ".potx", ".ppsx"}:
@@ -549,7 +549,7 @@ async def update_template(
             if png_file is not None and png_file.filename:
                 _validate_png_upload(png_file)
                 new_png = await save_upload(
-                    png_file, template_dir, "preview_", stage_oss=True,
+                    png_file, template_dir, "preview_",
                     max_bytes=TEMPLATE_PREVIEW_MAX_BYTES,
                 )
                 _validate_import_image(new_png)

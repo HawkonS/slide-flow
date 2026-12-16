@@ -39,8 +39,10 @@ class OfflinePresentationTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         presentation._offline_snapshots.clear()
         presentation._offline_images.clear()
+        presentation._reset_offline_source_cache()
         self.addCleanup(presentation._offline_snapshots.clear)
         self.addCleanup(presentation._offline_images.clear)
+        self.addCleanup(presentation._reset_offline_source_cache)
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.addCleanup(self.db.close)
@@ -292,7 +294,34 @@ class OfflinePresentationTests(unittest.TestCase):
             self.assertEqual(confirmed['resources'], first['resources'])
             self.assertEqual(download.call_count, 1)
             self.assertFalse(temporary_png.exists())
-            self.assertGreater(bucket.head_object.call_count, 1)
+            # The manifest, image and thumb requests all share one cached HEAD
+            # identity; a second manifest must not fan out into another HEAD.
+            self.assertEqual(bucket.head_object.call_count, 1)
+
+    def test_oss_source_metadata_cache_expires_and_revalidates(self):
+        self.db.execute("UPDATE resource_versions SET png_path = 'oss://tests/first.png' WHERE id = 100")
+        self.db.commit()
+        temporary_png = self.root / 'materialized.png'
+        head = SimpleNamespace(etag='immutable-object-v1', content_length=len(self.first_bytes),
+                               last_modified=123, server_crc=456, headers={})
+        bucket = Mock()
+        bucket.head_object.return_value = head
+
+        def materialize(_):
+            temporary_png.write_bytes(self.first_bytes)
+            return temporary_png
+
+        with patch.object(presentation.oss_storage, '_with_endpoint_fallback',
+                          side_effect=lambda operation, action: action(bucket)), \
+             patch('app.services.files.oss_storage.materialize', side_effect=materialize):
+            self.manifest()
+            self.manifest()
+            cached_calls = bucket.head_object.call_count
+            with patch.object(presentation, '_OFFLINE_SOURCE_CACHE_TTL_SECONDS', 0):
+                self.manifest()
+            expired_calls = bucket.head_object.call_count
+        self.assertEqual(cached_calls, 1)
+        self.assertGreater(expired_calls, cached_calls)
 
     def test_small_image_cache_budget_does_not_evict_snapshot_integrity(self):
         with patch.object(presentation, '_OFFLINE_IMAGE_CACHE_BYTES', 1):

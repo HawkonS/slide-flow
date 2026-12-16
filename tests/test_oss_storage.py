@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import oss2
@@ -12,7 +14,7 @@ from PIL import Image
 from fastapi import UploadFile
 
 from app.config import settings
-from app.core.oss import OSSStorage, StorageConfigurationError, _is_internal_endpoint, oss_key, oss_ref, public_asset_origin
+from app.core.oss import OSSStorage, StorageConfigurationError, StorageUnavailableError, _is_internal_endpoint, oss_key, oss_ref, public_asset_origin
 from app.middleware.http import SecurityHeadersMiddleware
 from app.services import files
 from app.core import storage as upload_storage
@@ -59,6 +61,29 @@ class _EndpointBucket:
         if self.error:
             raise self.error
         return object()
+
+    def init_multipart_upload(self, key, headers=None, params=None):
+        self.calls.append(("init_multipart_upload", key))
+        if self.error:
+            raise self.error
+        return SimpleNamespace(upload_id="upload-1")
+
+    def upload_part(self, key, upload_id, part_number, data, **kwargs):
+        self.calls.append(("upload_part", key, part_number, bytes(data)))
+        if self.error:
+            raise self.error
+        return SimpleNamespace(etag=f"etag-{part_number}", crc=None)
+
+    def complete_multipart_upload(self, key, upload_id, parts, **kwargs):
+        self.calls.append(("complete_multipart_upload", key, upload_id, [
+            (part.part_number, part.etag, part.size) for part in parts
+        ]))
+        if self.error:
+            raise self.error
+        return SimpleNamespace()
+
+    def abort_multipart_upload(self, key, upload_id, **kwargs):
+        self.calls.append(("abort_multipart_upload", key, upload_id))
 
 
 class OSSStorageTests(unittest.TestCase):
@@ -440,41 +465,57 @@ class OSSStorageTests(unittest.TestCase):
                  self.assertRaises(error_type):
                 files._resource_file_abs('oss://slides/resources/ppt/asset.pptx')
 
-    def test_upload_can_stage_through_oss_before_local_processing(self):
-        class FakeStorage:
-            def __init__(self):
-                self.uploaded = {}
-                self.deleted = []
-
-            def key(self, category, suffix=""):
-                return f"slide-flow/{category}/temporary{suffix}"
-
-            def upload_fileobj(self, source, key, *, content_type=None):
-                self.uploaded[key] = source.read()
-                return f"oss://slides/{key}"
-
-            def download_file(self, ref, destination):
-                key = ref.removeprefix("oss://slides/")
-                destination.write_bytes(self.uploaded[key])
-                return destination
-
-            def delete(self, ref):
-                self.deleted.append(ref)
-
+    def test_stage_upload_stays_local_without_oss_round_trip(self):
         with tempfile.TemporaryDirectory() as temp_name:
-            fake = FakeStorage()
             upload = UploadFile(filename="source.pptx", file=io.BytesIO(b"ppt-bytes"))
             with (
-                patch.object(upload_storage, "oss_storage", fake),
                 patch.object(upload_storage.settings, "storage_backend", "oss"),
+                patch("app.core.oss.storage.upload_fileobj") as upload_mock,
+                patch("app.core.oss.storage.download_file") as download_mock,
+                patch("app.core.oss.storage.delete") as delete_mock,
             ):
                 target, size = asyncio.run(
                     upload_storage.stage_upload_via_oss(upload, Path(temp_name), "source_")
                 )
             self.assertEqual(size, 9)
             self.assertEqual(target.read_bytes(), b"ppt-bytes")
-            self.assertEqual(len(fake.uploaded), 1)
-            self.assertEqual(fake.deleted, ["oss://slides/slide-flow/_incoming/temporary.pptx"])
+            upload_mock.assert_not_called()
+            download_mock.assert_not_called()
+            delete_mock.assert_not_called()
+
+    def test_stage_upload_keeps_total_limit_and_cleans_partial_files(self):
+        from fastapi import HTTPException
+
+        with tempfile.TemporaryDirectory() as temp_name:
+            upload = UploadFile(filename="source.pptx", file=io.BytesIO(b"0123456789"))
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(
+                    upload_storage.stage_upload_via_oss(
+                        upload, Path(temp_name), "source_",
+                        total_bytes=0, total_limit=4,
+                    )
+                )
+            self.assertEqual(raised.exception.status_code, 413)
+            self.assertEqual(list(Path(temp_name).iterdir()), [])
+
+    def test_stage_upload_cleans_up_when_streaming_limit_is_exceeded(self):
+        from fastapi import HTTPException
+
+        class ChangingUpload(UploadFile):
+            size = None
+
+        with tempfile.TemporaryDirectory() as temp_name:
+            upload = ChangingUpload(filename="source.pptx", file=io.BytesIO(b"0123456789"))
+            # Claim zero bytes up front so only the streaming check can reject it.
+            upload.size = 0
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(
+                    upload_storage.stage_upload_via_oss(
+                        upload, Path(temp_name), "source_", max_bytes=3,
+                    )
+                )
+            self.assertEqual(raised.exception.status_code, 413)
+            self.assertEqual(list(Path(temp_name).iterdir()), [])
 
     def test_network_upload_failure_retries_external_endpoint_and_rewinds_stream(self):
         internal = _EndpointBucket(error=oss2.exceptions.RequestError(ConnectionError("offline")))
@@ -535,6 +576,134 @@ class OSSStorageTests(unittest.TestCase):
                 target = asyncio.run(upload_storage.save_upload(upload, Path(temp_name), "font_"))
             self.assertEqual(target.read_bytes(), b"font-bytes")
             self.assertTrue(target.name.startswith("font_"))
+
+    def test_save_upload_legacy_stage_flag_never_calls_oss(self):
+        with tempfile.TemporaryDirectory() as temp_name:
+            upload = UploadFile(filename="source.pptx", file=io.BytesIO(b"ppt-bytes"))
+            with (
+                patch.object(upload_storage.settings, "storage_backend", "oss"),
+                patch("app.core.oss.storage.upload_fileobj") as upload_mock,
+                patch("app.core.oss.storage.download_file") as download_mock,
+            ):
+                target = asyncio.run(upload_storage.save_upload(
+                    upload, Path(temp_name), "source_", stage_oss=True,
+                ))
+            self.assertEqual(target.read_bytes(), b"ppt-bytes")
+            upload_mock.assert_not_called()
+            download_mock.assert_not_called()
+
+    def test_large_upload_file_uses_resumable_multipart_upload(self):
+        storage = OSSStorage()
+        bucket = object()
+        with tempfile.TemporaryDirectory() as temp_name:
+            source = Path(temp_name) / "deck.pptx"
+            source.write_bytes(b"0123456789")
+            with (
+                patch("app.core.oss.OSS_MULTIPART_THRESHOLD_BYTES", 4),
+                patch("app.core.oss.OSS_MULTIPART_PART_SIZE_BYTES", 4),
+                patch("app.core.oss._oss_multipart_threads", return_value=3),
+                patch.object(oss2, "resumable_upload", return_value=object()) as resumable,
+                patch.object(storage, "_require_bucket", return_value=bucket),
+                patch.object(settings, "oss_endpoint", "https://oss-cn-beijing.aliyuncs.com"),
+                patch.object(settings, "oss_internal_endpoint", ""),
+                patch.object(settings, "oss_bucket", "slides"),
+            ):
+                ref = storage.upload_file(
+                    source, "resources/ppt/deck.pptx", content_type="application/x-test",
+                )
+        self.assertEqual(ref, "oss://slides/resources/ppt/deck.pptx")
+        resumable.assert_called_once()
+        args, kwargs = resumable.call_args
+        self.assertIs(args[0], bucket)
+        self.assertEqual(args[1], "resources/ppt/deck.pptx")
+        self.assertEqual(args[2], str(source))
+        self.assertEqual(kwargs["headers"], {"Content-Type": "application/x-test"})
+        self.assertEqual(kwargs["multipart_threshold"], 4)
+        self.assertEqual(kwargs["part_size"], 4)
+        self.assertEqual(kwargs["num_threads"], 3)
+
+    def test_large_seekable_upload_fileobj_uses_bounded_multipart(self):
+        storage = OSSStorage()
+        bucket = _EndpointBucket()
+        source = io.BytesIO(b"0123456789")
+        with (
+            patch("app.core.oss.OSS_MULTIPART_THRESHOLD_BYTES", 4),
+            patch("app.core.oss.OSS_MULTIPART_PART_SIZE_BYTES", 4),
+            patch.object(storage, "_require_bucket", return_value=bucket),
+            patch.object(settings, "oss_endpoint", "https://oss-cn-beijing.aliyuncs.com"),
+            patch.object(settings, "oss_internal_endpoint", ""),
+            patch.object(settings, "oss_bucket", "slides"),
+        ):
+            ref = storage.upload_fileobj(source, "resources/ppt/deck.pptx")
+        self.assertEqual(ref, "oss://slides/resources/ppt/deck.pptx")
+        kinds = [call[0] for call in bucket.calls]
+        self.assertEqual(kinds, [
+            "init_multipart_upload", "upload_part", "upload_part", "upload_part",
+            "complete_multipart_upload",
+        ])
+        parts = [call[3] for call in bucket.calls if call[0] == "upload_part"]
+        self.assertEqual(parts, [b"0123", b"4567", b"89"])
+        completed = bucket.calls[-1]
+        self.assertEqual(completed[3], [
+            (1, "etag-1", 4), (2, "etag-2", 4), (3, "etag-3", 2),
+        ])
+
+    def test_fallback_failure_during_internal_cooldown_maps_to_storage_unavailable(self):
+        internal = _EndpointBucket(error=oss2.exceptions.RequestError(ConnectionError("offline")))
+        external = _EndpointBucket(error=oss2.exceptions.RequestError(ConnectionError("offline-2")))
+        storage = OSSStorage()
+        storage._fallback_bucket = external
+        with (
+            patch.object(storage, "_require_bucket", return_value=internal),
+            patch.object(settings, "oss_endpoint", "https://oss-cn-beijing.aliyuncs.com"),
+            patch.object(settings, "oss_internal_endpoint", "https://oss-cn-beijing-internal.aliyuncs.com"),
+            patch.object(settings, "oss_bucket", "slides"),
+        ):
+            with self.assertRaises(StorageUnavailableError):
+                storage.upload_bytes(b"data", "resources/ppt/first.pptx")
+            with self.assertRaises(StorageUnavailableError):
+                storage.upload_bytes(b"data", "resources/ppt/second.pptx")
+        self.assertEqual(sum(1 for call in internal.calls if call[0] == "put_object"), 1)
+        self.assertEqual(sum(1 for call in external.calls if call[0] == "put_object"), 2)
+
+    def test_bucket_uses_separate_connect_and_read_timeouts(self):
+        storage = OSSStorage()
+        with (
+            patch.object(settings, "oss_access_key_id", "test-key"),
+            patch.object(settings, "oss_access_key_secret", "test-secret"),
+            patch.object(settings, "oss_bucket", "slides"),
+            patch.object(settings, "oss_connect_timeout_seconds", 3),
+            patch.dict(os.environ, {"SLIDE_FLOW_OSS_READ_TIMEOUT_SECONDS": "120"}),
+        ):
+            bucket = storage._build_bucket("https://oss-cn-beijing.aliyuncs.com")
+        self.assertEqual(bucket.timeout, (3, 120))
+
+    def test_signed_get_url_uses_worker_endpoint_only_when_requested(self):
+        internal_url = "https://oss-cn-beijing-internal.aliyuncs.com"
+        worker_bucket = _SignedBucket()
+        public_bucket = _SignedBucket()
+        storage = OSSStorage()
+        built = []
+        with (
+            patch.object(settings, "oss_worker_endpoint", "internal"),
+            patch.object(settings, "oss_internal_endpoint", internal_url),
+            patch.object(settings, "oss_endpoint", "https://oss-cn-beijing.aliyuncs.com"),
+            patch.object(settings, "oss_bucket", "slides"),
+            patch.object(settings, "oss_url_expire_seconds", 900),
+            patch.object(
+                storage, "_build_bucket",
+                side_effect=lambda endpoint: (built.append(endpoint), worker_bucket)[1],
+            ),
+            patch.object(storage, "_public", return_value=public_bucket),
+        ):
+            worker_url = storage.signed_url("oss://slides/source.pptx", worker=True)
+            browser_url = storage.signed_url("oss://slides/preview.png")
+        self.assertEqual(worker_url, "https://cdn.example.test/signed")
+        self.assertEqual(browser_url, "https://cdn.example.test/signed")
+        self.assertEqual(built, [internal_url])
+        self.assertEqual(len(worker_bucket.calls), 1)
+        self.assertEqual(worker_bucket.calls[0][0], "GET")
+        self.assertEqual(len(public_bucket.calls), 1)
 
 
 if __name__ == "__main__":

@@ -2,13 +2,10 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.oss import StorageConfigurationError
-from app.core.oss import oss_ref
-from app.core.oss import storage as oss_storage
 from fastapi import HTTPException
+import asyncio
 from fastapi import UploadFile
 from pathlib import Path
-import asyncio
-import mimetypes
 import re
 import shutil
 import uuid
@@ -56,7 +53,7 @@ def _upload_size(upload: UploadFile) -> int:
     return size
 
 
-async def stage_upload_via_oss(
+async def _save_upload_locally(
     upload: UploadFile,
     dest_dir: Path,
     prefix: str = "",
@@ -65,73 +62,18 @@ async def stage_upload_via_oss(
     total_bytes: int = 0,
     total_limit: int | None = None,
 ) -> tuple[Path, int]:
-    """Upload to OSS temporary storage, then materialize for local processing.
+    """Stream one upload straight to local staging with hard byte limits.
 
-    The temporary object lives under ``_incoming`` and is deleted as soon as
-    the local staging copy has been size-verified. Final processed files are
-    uploaded separately by ``persist_asset``.
+    Uploads already arrive as a ``SpooledTemporaryFile`` inside the request;
+    copying that file to OSS and immediately downloading it again only added
+    two full-object round trips without helping any consumer. Temporary assets
+    are persisted to OSS later, after validation, by ``persist_asset``.
     """
-    dest_dir.mkdir(parents=True, exist_ok=True)
     size = _upload_size(upload)
     if max_bytes is not None and size > max_bytes:
         raise HTTPException(413, "上传文件过大，请压缩后重试")
     if total_limit is not None and total_bytes + size > total_limit:
         raise HTTPException(413, "本批导入文件总大小超过 10 GB")
-
-    suffix = safe_suffix(upload.filename)
-    target = dest_dir / f"{prefix}{uuid.uuid4().hex[:10]}{suffix}"
-    key = oss_storage.key("_incoming", suffix)
-    ref: str | None = None
-    try:
-        await upload.seek(0)
-        ref = await asyncio.to_thread(
-            oss_storage.upload_fileobj,
-            upload.file,
-            key,
-            content_type=mimetypes.guess_type(upload.filename or "")[0],
-        )
-        await asyncio.to_thread(oss_storage.download_file, ref, target)
-        if target.stat().st_size != size:
-            raise RuntimeError("OSS 临时对象下载不完整")
-        return target, size
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
-    finally:
-        await upload.seek(0)
-        cleanup_ref = ref or oss_ref(key)
-        if cleanup_ref:
-            try:
-                await asyncio.to_thread(oss_storage.delete, cleanup_ref)
-            except Exception:
-                # The _incoming prefix should also have an OSS lifecycle rule.
-                pass
-
-
-async def save_upload(
-    upload: UploadFile,
-    dest_dir: Path,
-    prefix: str = "",
-    *,
-    stage_oss: bool = False,
-    max_bytes: int | None = None,
-) -> Path:
-    """Persist an upload with an optional hard byte limit.
-
-    The limit is checked before and during copying. Partial local files are
-    removed on every error, and the upload spool is rewound for callers.
-    """
-    backend = settings.storage_backend.strip().lower()
-    if stage_oss:
-        if backend == "oss":
-            target, _ = await stage_upload_via_oss(
-                upload, dest_dir, prefix, max_bytes=max_bytes
-            )
-            return target
-        if backend != "local":
-            raise StorageConfigurationError("storage.backend 只能配置为 local 或 oss")
-    if max_bytes is not None and _upload_size(upload) > max_bytes:
-        raise HTTPException(413, "上传文件过大，请压缩后重试")
     dest_dir.mkdir(parents=True, exist_ok=True)
     # 统一短命名：prefix + 10 位 hex + 安全扩展名；不再带用户原始文件名
     suffix = safe_suffix(upload.filename)
@@ -146,13 +88,67 @@ async def save_upload(
                 written += len(chunk)
                 if max_bytes is not None and written > max_bytes:
                     raise HTTPException(413, "上传文件过大，请压缩后重试")
-                handle.write(chunk)
-        return target
+                if total_limit is not None and total_bytes + written > total_limit:
+                    raise HTTPException(413, "本批导入文件总大小超过 10 GB")
+                await asyncio.to_thread(handle.write, chunk)
+        return target, written
     except Exception:
         target.unlink(missing_ok=True)
         raise
     finally:
         await upload.seek(0)
+
+
+async def stage_upload_via_oss(
+    upload: UploadFile,
+    dest_dir: Path,
+    prefix: str = "",
+    *,
+    max_bytes: int | None = None,
+    total_bytes: int = 0,
+    total_limit: int | None = None,
+) -> tuple[Path, int]:
+    """Deprecated compatibility name; uploads now stay on local staging.
+
+    The function is kept for older callers that still pass ``stage_oss=True``.
+    It never touches OSS: the request body has to be available locally for
+    validation regardless, and final assets are uploaded separately after
+    validation. Keeping the old signature preserves the byte-limit and
+    cleanup contract for those callers.
+    """
+    return await _save_upload_locally(
+        upload,
+        dest_dir,
+        prefix,
+        max_bytes=max_bytes,
+        total_bytes=total_bytes,
+        total_limit=total_limit,
+    )
+
+
+async def save_upload(
+    upload: UploadFile,
+    dest_dir: Path,
+    prefix: str = "",
+    *,
+    stage_oss: bool = False,
+    max_bytes: int | None = None,
+) -> Path:
+    """Persist an upload locally with an optional hard byte limit.
+
+    ``stage_oss`` is accepted for backwards compatibility only; it no longer
+    changes where the staging copy is written. The limit is checked before and
+    during copying. Partial local files are removed on every error, and the
+    upload spool is rewound for callers.
+    """
+    if stage_oss:
+        backend = settings.storage_backend.strip().lower()
+        if backend not in {"local", "oss"}:
+            raise StorageConfigurationError("storage.backend 只能配置为 local 或 oss")
+    target, _ = await _save_upload_locally(
+        upload, dest_dir, prefix, max_bytes=max_bytes,
+    )
+    return target
 
 
 def copy_into(src: Path, dest_dir: Path, prefix: str = "") -> Path:

@@ -242,7 +242,7 @@ async def prepare_resource_import(
     )
     try:
         source_path, total_bytes = await _save_resource_import_upload(
-            ppt_file, temp_dir, "source_", max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES, total_bytes=0, stage_oss=True,
+            ppt_file, temp_dir, "source_", max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES, total_bytes=0,
         )
         if source_path.suffix.lower() in {".pptx", ".potx", ".ppsx"}:
             await _run_resource_import_job(_validate_import_ppt_package, source_path)
@@ -261,7 +261,7 @@ async def prepare_resource_import(
         image_names_in_order: list[str] = []
         for index, image in enumerate(sorted(image_uploads, key=lambda f: _natural_sort_key(f.filename or "")), start=1):
             image_path, image_bytes = await _save_resource_import_upload(
-                image, temp_dir, f"image_{index:04d}_", max_bytes=RESOURCE_IMPORT_MAX_IMAGE_BYTES, total_bytes=total_bytes, stage_oss=True,
+                image, temp_dir, f"image_{index:04d}_", max_bytes=RESOURCE_IMPORT_MAX_IMAGE_BYTES, total_bytes=total_bytes,
             )
             total_bytes += image_bytes
             await _run_resource_import_job(_validate_import_image, image_path)

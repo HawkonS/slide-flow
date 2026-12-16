@@ -948,7 +948,7 @@ def refresh_render_task_source_url(
     if not isinstance(source, dict) or not source.get("source_ref"):
         raise ValueError("render_source_unavailable")
     return {
-        "download_url": oss_storage.signed_url(source["source_ref"]),
+        "download_url": oss_storage.signed_url(source["source_ref"], worker=True),
         "sha256": source.get("sha256"),
         "size": int(source.get("size", 0)),
         "slide_count": int(source.get("slide_count", 0)),
@@ -1019,7 +1019,7 @@ def refresh_render_task_urls(
         ),
     }
     if include_source:
-        result["download_url"] = oss_storage.signed_url(sources[page_index]["source_ref"])
+        result["download_url"] = oss_storage.signed_url(sources[page_index]["source_ref"], worker=True)
     return result
 
 

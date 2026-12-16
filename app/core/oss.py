@@ -54,11 +54,65 @@ WORKER_UPLOAD_MODES = {"public", "internal"}
 # endpoint; the public endpoint is outbound-rate-limited per instance and was
 # measured at 0.68 MB/s versus 28.7 MB/s on the internal path.
 DEFAULT_WORKER_UPLOAD_MODE = "public"
+# Request bodies are staged locally; only final assets go to OSS. Objects at
+# or above this size use OSS multipart/resumable upload instead of a single
+# PutObject, whose 5 GiB ceiling is below the 10 GiB import allowance.
+OSS_MULTIPART_THRESHOLD_BYTES = 100 * 1024 * 1024
+OSS_MULTIPART_PART_SIZE_BYTES = 16 * 1024 * 1024
+OSS_MULTIPART_THREADS = 4
+# oss2 passes its ``connect_timeout`` value straight to requests' timeout.
+# A scalar applies to both connect and read, so a slow but healthy large
+# transfer would get aborted after 3 seconds of no received byte. Keep the
+# connect budget from settings and use this (env-tunable) read budget instead.
+OSS_DEFAULT_READ_TIMEOUT_SECONDS = 60
+OSS_READ_TIMEOUT_ENV = "SLIDE_FLOW_OSS_READ_TIMEOUT_SECONDS"
+OSS_MULTIPART_THREADS_ENV = "SLIDE_FLOW_OSS_MULTIPART_THREADS"
+OSS_RESUME_DIR_ENV = "SLIDE_FLOW_OSS_RESUME_DIR"
 # OSS service endpoints may have one bucket label (3-63 characters).
 _INTERNAL_OSS_HOST_RE = re.compile(
     r"(?:[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.)?"
     r"oss-[a-z0-9]+(?:-[a-z0-9]+)*-internal\.aliyuncs\.com"
 )
+
+
+def _env_positive_int(name: str, default: int, *, maximum: int | None = None) -> int:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value < 1:
+        return default
+    return min(value, maximum) if maximum is not None else value
+
+
+def _oss_read_timeout_seconds() -> int:
+    """Per-read budget; override with ``SLIDE_FLOW_OSS_READ_TIMEOUT_SECONDS``."""
+    return _env_positive_int(
+        OSS_READ_TIMEOUT_ENV, OSS_DEFAULT_READ_TIMEOUT_SECONDS, maximum=3600,
+    )
+
+
+def _oss_multipart_threads() -> int:
+    """Multipart concurrency (1-8); override with ``SLIDE_FLOW_OSS_MULTIPART_THREADS``."""
+    return _env_positive_int(OSS_MULTIPART_THREADS_ENV, OSS_MULTIPART_THREADS, maximum=8)
+
+
+def _oss_resumable_store():
+    """Keep resumable upload state in a writable temp directory, not ``$HOME``."""
+    root = os.getenv(OSS_RESUME_DIR_ENV, "").strip() or os.path.join(
+        tempfile.gettempdir(), "slide-flow-oss-resume",
+    )
+    return oss2.ResumableStore(root=root)
+
+
+def _oss_connection_pool_size() -> int:
+    """Size one endpoint's keep-alive pool for this process's worker threads."""
+    try:
+        configured = int(getattr(settings, "thread_pool_size", 20))
+    except (TypeError, ValueError):
+        configured = 20
+    return max(10, configured + 8)
 
 
 def is_oss_ref(value: str | None) -> bool:
@@ -268,12 +322,17 @@ class OSSStorage:
 
     def _build_bucket(self, endpoint: str):
         auth = self._auth()
+        timeout = (
+            max(1, int(settings.oss_connect_timeout_seconds)),
+            _oss_read_timeout_seconds(),
+        )
         return oss2.Bucket(
             auth,
             endpoint,
             settings.oss_bucket,
             is_cname=_is_cname(endpoint),
-            connect_timeout=max(1, int(settings.oss_connect_timeout_seconds)),
+            connect_timeout=timeout,
+            session=oss2.http.Session(pool_size=_oss_connection_pool_size()),
         )
 
     def _fallback_bucket_or_none(self):
@@ -325,7 +384,15 @@ class OSSStorage:
         primary = self._require_bucket()
         fallback = self._fallback_bucket_or_none()
         if fallback is not None and self._internal_endpoint_is_cooling_down():
-            return action(fallback)
+            try:
+                return action(fallback)
+            except Exception as exc:
+                # While the internal endpoint is cooling down every call goes
+                # straight to the fallback. Its transient failures must use the
+                # same 503 mapping as failures on the primary path.
+                if self._is_retryable_endpoint_error(exc):
+                    raise StorageUnavailableError(STORAGE_UNAVAILABLE_MESSAGE) from exc
+                raise
         try:
             return action(primary)
         except Exception as exc:
@@ -425,25 +492,94 @@ class OSSStorage:
         parts = [part for part in (prefix, category, uuid.uuid4().hex) if part]
         return "/".join(parts) + suffix
 
+    @staticmethod
+    def _multipart_part_size(total_size: int) -> int:
+        # OSS allows at most 10,000 parts. Keep the configured part size for
+        # normal objects and only widen it for unusually large ones.
+        part_size = OSS_MULTIPART_PART_SIZE_BYTES
+        minimum = (max(0, int(total_size)) + 9_999) // 10_000
+        return max(part_size, minimum)
+
+    def _upload_file_to_bucket(self, bucket, source: Path, key: str, headers: dict) -> object:
+        """Upload a local file, switching to multipart/resumable above the threshold."""
+        size = source.stat().st_size
+        if size >= OSS_MULTIPART_THRESHOLD_BYTES and hasattr(oss2, "resumable_upload"):
+            return oss2.resumable_upload(
+                bucket,
+                key,
+                str(source),
+                headers=headers,
+                multipart_threshold=OSS_MULTIPART_THRESHOLD_BYTES,
+                part_size=self._multipart_part_size(size),
+                num_threads=_oss_multipart_threads(),
+                store=_oss_resumable_store(),
+            )
+        return bucket.put_object_from_file(key, str(source), headers=headers)
+
+    def _upload_fileobj_multipart(
+        self, bucket, source: BinaryIO, key: str, headers: dict, size: int,
+    ) -> object:
+        """Bounded-memory multipart upload for one seekable stream."""
+        upload_id = bucket.init_multipart_upload(key, headers=headers).upload_id
+        parts = []
+        part_size = self._multipart_part_size(size)
+        try:
+            part_number = 1
+            remaining = size
+            while remaining > 0:
+                chunk = source.read(min(part_size, remaining))
+                if not chunk:
+                    raise OSError("OSS multipart source ended before its declared length")
+                result = bucket.upload_part(key, upload_id, part_number, chunk)
+                parts.append(oss2.models.PartInfo(
+                    part_number, result.etag, size=len(chunk),
+                    part_crc=getattr(result, "crc", None),
+                ))
+                part_number += 1
+                remaining -= len(chunk)
+            return bucket.complete_multipart_upload(key, upload_id, parts)
+        except Exception:
+            try:
+                bucket.abort_multipart_upload(key, upload_id)
+            except Exception:
+                logger.debug("Aborting incomplete OSS multipart upload failed", exc_info=True)
+            raise
+
     def upload_file(self, source: Path, key: str, *, content_type: str | None = None) -> str:
         headers = {"Content-Type": content_type or _content_type(source)}
         self._with_endpoint_fallback(
             "file upload",
-            lambda bucket: bucket.put_object_from_file(key, str(source), headers=headers),
+            lambda bucket: self._upload_file_to_bucket(bucket, source, key, headers),
         )
         return oss_ref(key)
 
     def upload_fileobj(self, source: BinaryIO, key: str, *, content_type: str | None = None) -> str:
-        """Upload an already-open file object without making a durable local copy."""
+        """Upload an already-open file object without making a durable local copy.
+
+        Seekable streams above the multipart threshold use a bounded-memory
+        multipart upload. Non-seekable streams keep the streaming PutObject
+        path because their size is not known in advance.
+        """
         headers = {"Content-Type": content_type or "application/octet-stream"}
         try:
             initial_position = source.tell()
+            source.seek(0, 2)
+            total_size = source.tell()
+            source.seek(initial_position)
         except (AttributeError, OSError):
             initial_position = None
+            total_size = None
+        remaining = (
+            max(0, total_size - initial_position)
+            if initial_position is not None and total_size is not None
+            else None
+        )
 
         def upload(bucket):
             if initial_position is not None:
                 source.seek(initial_position)
+            if remaining is not None and remaining >= OSS_MULTIPART_THRESHOLD_BYTES:
+                return self._upload_fileobj_multipart(bucket, source, key, headers, remaining)
             return bucket.put_object(key, source, headers=headers)
 
         self._with_endpoint_fallback("stream upload", upload)
@@ -497,8 +633,18 @@ class OSSStorage:
         key = oss_key(ref)
         self._with_endpoint_fallback("object deletion", lambda bucket: bucket.delete_object(key))
 
-    def signed_url(self, ref: str, *, process: str | None = None, filename: str | None = None, download: bool = False) -> str:
-        bucket = self._public()
+    def signed_url(
+        self, ref: str, *, process: str | None = None, filename: str | None = None,
+        download: bool = False, worker: bool = False,
+    ) -> str:
+        """Sign a GET URL.
+
+        Browser-facing callers must keep ``worker=False`` so the URL uses the
+        public endpoint. Render workers in the same region can pass
+        ``worker=True`` to reuse ``_worker_bucket`` (and therefore the
+        configured internal endpoint) for full-source downloads.
+        """
+        bucket = self._worker_bucket() if worker else self._public()
         params = {"x-oss-process": process} if process else {}
         if filename:
             disposition = "attachment" if download else "inline"
