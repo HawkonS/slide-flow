@@ -293,6 +293,60 @@ test('invalid and missing show versions show an error and can return to latest',
   assert.equal(page.url(), origin + '/shows/1?source=test');
 });
 
+test('show upgrade hint stays beside the version heading without changing card height', { timeout: 20_000 }, async t => {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 960 }, serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, [], 'uncaught browser errors'));
+  let updates = [1, 2].map(index => ({
+    resource_id: index, current_version_no: 1, latest_version_no: 2,
+    name: `介绍第 ${index} 页`, preview_url: '/fixture.png', current_preview_url: '/fixture.png',
+    has_remark_change: false, version_gap: 1,
+  }));
+  await page.route('**/api/shows/1/check-updates', route => route.fulfill({ json: { updates } }));
+  await page.goto(origin + '/shows/1');
+  const versionCard = page.locator('section').filter({ has: page.getByRole('heading', { name: '版本', exact: true }) });
+  const heading = versionCard.getByRole('heading', { name: '版本', exact: true });
+  const hint = versionCard.getByRole('button', { name: '升级 2 页资源', exact: true });
+  await hint.waitFor();
+  assert.match((await hint.textContent()) ?? '', /升级 2 页/);
+  const headingBox = await heading.boundingBox();
+  const hintBox = await hint.boundingBox();
+  assert.ok(headingBox && hintBox && hintBox.y + hintBox.height < 960, 'upgrade hint is visible without scrolling');
+  assert.ok(hintBox.x > headingBox.x && hintBox.x - headingBox.x - headingBox.width <= 12, 'upgrade hint sits beside the version heading');
+  assert.ok(Math.abs(hintBox.y + hintBox.height / 2 - (headingBox.y + headingBox.height / 2)) <= 2, 'upgrade hint shares the version heading row');
+  assert.equal(await versionCard.getByRole('status').count(), 0, 'the version card no longer renders a heavy notice block');
+  assert.equal(await page.getByText('当前放映引用的资源存在更新版本，创建新版本后即可选择升级。', { exact: true }).count(), 0);
+  const heightWithUpdates = (await versionCard.boundingBox()).height;
+  updates = [];
+  await page.reload();
+  await hint.waitFor({ state: 'detached' });
+  const heightWithoutUpdates = (await versionCard.boundingBox()).height;
+  assert.ok(Math.abs(heightWithUpdates - heightWithoutUpdates) <= 0.5, 'upgrade hint does not make the version card taller');
+  updates = [1, 2].map(index => ({
+    resource_id: index, current_version_no: 1, latest_version_no: 2,
+    name: `介绍第 ${index} 页`, preview_url: '/fixture.png', current_preview_url: '/fixture.png',
+    has_remark_change: false, version_gap: 1,
+  }));
+  await page.reload();
+  await hint.waitFor();
+  await hint.click();
+  await page.waitForURL(url => url.pathname === '/shows/1/iterate' && url.searchParams.get('tab') === 'upgrade');
+  await page.getByRole('heading', { name: '版本迭代', exact: true }).waitFor();
+  const upgradeAction = page.getByRole('button', { name: '创建新版本并升级 2 个资源', exact: true });
+  await upgradeAction.waitFor();
+  assert.equal(await upgradeAction.isEnabled(), true, 'the upgrade action is ready after the default select-all');
+  assert.equal(await page.getByText('已选择 2 个资源升级', { exact: true }).count(), 1);
+
+  await page.route(url => url.pathname === '/api/shows/1', route => route.fulfill({ json: { show: { ...show, can_manage: false } } }));
+  await page.goto(origin + '/shows/1');
+  await versionCard.getByText('2 页可升级', { exact: true }).waitFor();
+  assert.equal(await versionCard.getByRole('button', { name: /升级 2 页/ }).count(), 0, 'read-only viewers do not get the upgrade action');
+});
+
 const encodeListState = state => Buffer.from(JSON.stringify(state)).toString('base64url');
 
 for (const viewport of [{ width: 1360, height: 960 }, { width: 390, height: 844 }]) {
