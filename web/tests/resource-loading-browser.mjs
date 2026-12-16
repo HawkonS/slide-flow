@@ -47,12 +47,13 @@ async function fixture(t, {
   configExtra = {},
   adminConfig = null,
   resourceTagGroups = [],
+  subjectTags = [],
   standardOrder = { category: '', groups: [] },
 } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width < 768 ? 844 : 1000 }, serviceWorkers: 'block' });
   t.after(() => context.close());
   if (configGate) t.after(() => configGate.release());
-  const requests = [], chunks = [], configSaves = [], standardOrderSaves = [];
+  const requests = [], chunks = [], configSaves = [], standardOrderSaves = [], batchEdits = [];
   await context.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), p = url.pathname;
     const query = Object.fromEntries(url.searchParams);
@@ -61,6 +62,13 @@ async function fixture(t, {
     if (p === '/api/me') return json({ user });
     if (p === '/api/config') { if (configGate) await configGate.promise; return json({ ...config, ...configExtra }); }
     if (p === '/api/tags') return json({ groups: resourceTagGroups });
+    if (p === '/api/subject-tags') return json({
+      groups: subjectTags.length ? [{
+        category: '主体',
+        tags: subjectTags.map((name, index) => ({ id: index + 1, name, label: name, sort_order: index })),
+      }] : [],
+      can_create: true,
+    });
     if (p === '/api/admin/config') {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON();
@@ -71,6 +79,11 @@ async function fixture(t, {
     }
     if (p === '/api/version') return json({ commit: 'test', updated_at: stamp });
     if (p === '/api/resources') return onList ? onList(route, query) : json(list(query));
+    if (p === '/api/resources/batch' && request.method() === 'PUT') {
+      const body = request.postDataJSON();
+      batchEdits.push(body);
+      return json({ updated: body.resource_ids?.length ?? 0 });
+    }
     if (p === '/api/resources/1') return json({ resource: { ...resource, versions: [version] } });
     if (p === '/api/resources/duplicates/scan') return json({
       status: 'ready', total: 2, checked: 2, remaining: 0,
@@ -128,7 +141,7 @@ async function fixture(t, {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, [], 'uncaught browser errors'));
-  return { page, requests, chunks, configSaves, standardOrderSaves };
+  return { page, requests, chunks, configSaves, standardOrderSaves, batchEdits };
 }
 async function menu(page, action) {
   await page.getByRole('button', { name: /更多操作$/ }).click();
@@ -790,6 +803,28 @@ test('batch edit and preview work as the first dialog action in list mode', asyn
   // The previous dialog can remain mounted during its exit animation.
   await page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: resource.name, exact: true }) }).waitFor();
   assert.equal(chunks.filter(chunk => /\/ResourcePreviewDialog-/.test(chunk)).length, 1);
+});
+
+test('batch edit changes the subject of selected resources', async t => {
+  const { page, batchEdits } = await fixture(t, { width: 1440, subjectTags: ['产品', '市场'] });
+  await page.goto(origin + '/resources?s=' + encode({ ...explicitState, view: 'list' }));
+  await page.getByRole('checkbox', { name: `选择素材 ${resource.name}`, exact: true }).click();
+  await page.getByRole('button', { name: '批量编辑', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '批量编辑单页素材' });
+  await dialog.waitFor();
+  const subjectSection = dialog.locator('#batch-subject').locator('xpath=ancestor::section');
+  assert.match(await subjectSection.innerText(), /产品 1 项/);
+  await dialog.locator('#batch-subject').click();
+  const subjectSelect = subjectSection.getByRole('combobox');
+  await subjectSelect.getByText('产品', { exact: true }).waitFor();
+  await subjectSelect.click();
+  await page.getByRole('option', { name: '市场', exact: true }).click();
+  await dialog.getByRole('button', { name: '应用到 1 项', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(batchEdits, [{
+    resource_ids: [1],
+    fields: { subject: '市场' },
+  }]);
 });
 
 test('a stalled list times out and a manual retry succeeds with one fresh request', { timeout: 30_000 }, async t => {

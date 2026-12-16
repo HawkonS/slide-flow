@@ -449,6 +449,7 @@ def batch_update_resources(
 
     # 允许更新的字段白名单。
     allowed_scalar = {
+        "subject": _validate_resource_subject,
         "status": _validate_resource_status,
         "visibility_scope": _validate_scope,
         "management_scope": _validate_scope,

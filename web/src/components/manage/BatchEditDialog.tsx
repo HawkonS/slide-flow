@@ -52,6 +52,7 @@ interface FieldsState {
     search: string;
   };
   tags: { enabled: boolean; mode: TagMode; values: string[] };
+  subject: { enabled: boolean; value: string };
   status: { enabled: boolean; value: ResourceStatus };
   visibility_scope: {
     enabled: boolean;
@@ -89,6 +90,7 @@ function defaultFields(): FieldsState {
   return {
     name: { enabled: false, mode: "prefix", value: "", search: "" },
     tags: { enabled: false, mode: "replace", values: [] },
+    subject: { enabled: false, value: "" },
     status: { enabled: false, value: "" },
     visibility_scope: {
       enabled: false,
@@ -134,6 +136,7 @@ export function BatchEditDialog({
   onSuccess,
 }: BatchEditDialogProps) {
   const [fields, setFields] = React.useState<FieldsState>(defaultFields);
+  const { options: subjectOptions } = useMetadataTagOptions("subject");
   const { options: statusOptions } = useMetadataTagOptions("status");
 
   React.useEffect(() => {
@@ -151,6 +154,17 @@ export function BatchEditDialog({
     });
   }, [open, statusOptions]);
 
+  React.useEffect(() => {
+    if (!open || !subjectOptions[0]?.value) return;
+    setFields((current) => {
+      if (current.subject.value) return current;
+      return {
+        ...current,
+        subject: { ...current.subject, value: subjectOptions[0].value },
+      };
+    });
+  }, [open, subjectOptions]);
+
   const selectedResources = React.useMemo(() => {
     const selectedIds = new Set(resourceIds);
     return resources.filter((resource) => selectedIds.has(resource.id));
@@ -167,6 +181,14 @@ export function BatchEditDialog({
   const statusLabels = React.useMemo(
     () => Object.fromEntries(statusOptions.map((option) => [option.value, option.label])),
     [statusOptions],
+  );
+  const subjectLabels = React.useMemo(
+    () => Object.fromEntries(subjectOptions.map((option) => [option.value, option.label])),
+    [subjectOptions],
+  );
+  const subjectDistribution = React.useMemo(
+    () => countDistribution(selectedResources.map((resource) => resource.subject ?? "")),
+    [selectedResources],
   );
   const statusDistribution = React.useMemo(
     () => countDistribution(selectedResources.map((resource) => resource.status)),
@@ -202,6 +224,7 @@ export function BatchEditDialog({
     const labels: string[] = [];
     if (fields.name.enabled) labels.push("名称");
     if (fields.tags.enabled) labels.push("标签");
+    if (fields.subject.enabled) labels.push("主体");
     if (fields.status.enabled) labels.push("状态");
     if (fields.visibility_scope.enabled) labels.push("可见范围");
     if (fields.management_scope.enabled) labels.push("管理范围");
@@ -222,6 +245,7 @@ export function BatchEditDialog({
       if (fields.tags.enabled) {
         payloadFields.tags = { mode: fields.tags.mode, values: fields.tags.values };
       }
+      if (fields.subject.enabled) payloadFields.subject = fields.subject.value.trim();
       if (fields.status.enabled) payloadFields.status = fields.status.value;
       if (fields.visibility_scope.enabled) {
         payloadFields.visibility_scope = fields.visibility_scope.value;
@@ -276,6 +300,10 @@ export function BatchEditDialog({
     }
     if (fields.tags.enabled && fields.tags.mode !== "replace" && fields.tags.values.length === 0) {
       toast.error(fields.tags.mode === "append" ? "请选择要追加的标签" : "请选择要移除的标签");
+      return;
+    }
+    if (fields.subject.enabled && !fields.subject.value.trim()) {
+      toast.error("请选择主体");
       return;
     }
     if (fields.status.enabled && !fields.status.value) {
@@ -395,6 +423,26 @@ export function BatchEditDialog({
               {fields.tags.mode === "replace" && fields.tags.values.length === 0 && (
                 <p className="text-xs text-muted-foreground">保持为空将清空所选素材的全部标签。</p>
               )}
+            </EditSection>
+
+            <EditSection
+              id="batch-subject"
+              title="主体"
+              description={distributionText(subjectDistribution, subjectLabels) || "统一修改素材主体"}
+              checked={fields.subject.enabled}
+              onCheckedChange={(enabled) => updateField("subject", { enabled })}
+            >
+              <Select
+                value={fields.subject.value}
+                onValueChange={(value) => updateField("subject", { value })}
+              >
+                <SelectTrigger><SelectValue placeholder="请选择主体" /></SelectTrigger>
+                <SelectContent>
+                  {subjectOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </EditSection>
 
             <EditSection

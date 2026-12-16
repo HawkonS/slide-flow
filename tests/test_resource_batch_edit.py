@@ -250,11 +250,22 @@ class ResourceBatchEditTests(unittest.TestCase):
         self.assertEqual(self.resource(editable)["name"], "可编辑")
         self.assertEqual(self.resource(blocked)["name"], "不可编辑")
 
-    def test_subject_is_not_batch_editable(self):
-        resource_id = self.insert_resource("元数据")
-        response = self.batch([resource_id], {"subject": "不允许"})
-        self.assertEqual(response.status_code, 400, response.text)
-        self.assertIn("不支持的字段", response.text)
+    def test_subject_replaces_values_and_invalid_input_keeps_batch_unchanged(self):
+        first = self.insert_resource("素材 A")
+        second = self.insert_resource("素材 B")
+
+        response = self.batch([first, second], {"subject": " 新主体 "})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.resource(first)["subject"], "新主体")
+        self.assertEqual(self.resource(second)["subject"], "新主体")
+        self.assertEqual(int(self.resource(first)["updated_by"]), int(self.owner["id"]))
+
+        for invalid_subject in ("新主体,另一个", "主" * 81):
+            with self.subTest(subject=invalid_subject):
+                response = self.batch([first, second], {"subject": invalid_subject})
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(self.resource(first)["subject"], "新主体")
+                self.assertEqual(self.resource(second)["subject"], "新主体")
 
 
 if __name__ == "__main__":
