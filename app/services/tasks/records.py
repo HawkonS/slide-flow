@@ -178,6 +178,7 @@ def _serialize_task(row: sqlite3.Row, db: sqlite3.Connection | None = None) -> d
                 "expired", "skipped_pages", "stripped_links", "target_type", "target_id",
                 "connection_id", "connection_name", "model", "suggested_tags",
                 "existing_tags", "applied_tags", "final_tags", "tags_applied",
+                "auto_applied", "apply_error",
                 "page_count", "departments_created", "departments_updated",
                 "departments_deactivated", "users_created", "users_updated",
                 "memberships_added", "memberships_removed", "leaders_set",

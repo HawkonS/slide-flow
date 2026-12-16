@@ -11609,6 +11609,87 @@
           }
         }
       }
+    },
+    "/api/ai-tagging/tasks/batch-apply": {
+      "post": {
+        "summary": "Apply Tags Batch",
+        "operationId": "apply_tags_batch_api_ai_tagging_tasks_batch_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchApplyTaggingPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Apply Tags Batch Api Ai Tagging Tasks Batch Apply Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai-tagging/tasks/apply-pending": {
+      "post": {
+        "summary": "Apply Pending Tags",
+        "description": "Apply every completed, still-pending suggestion visible to the caller.",
+        "operationId": "apply_pending_tags_api_ai_tagging_tasks_apply_pending_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyPendingTaggingPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Apply Pending Tags Api Ai Tagging Tasks Apply Pending Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -14325,6 +14406,44 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ApplyPendingTaggingPayload": {
+        "properties": {
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApplyPendingTaggingPayload"
+      },
+      "BatchApplyTaggingPayload": {
+        "properties": {
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Task Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_ids"
+        ],
+        "title": "BatchApplyTaggingPayload"
       }
     }
   }

@@ -37,7 +37,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 
-async function fixture(t, { startError = null, applyResponses = [] } = {}) {
+async function fixture(t, { startError = null, applyResponses = [], autoApplied = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
   t.after(() => context.close());
   const applyRequests = [];
@@ -76,7 +76,9 @@ async function fixture(t, { startError = null, applyResponses = [] } = {}) {
         // added while it was running, so result_data.existing_tags is stale.
         suggested_tags: ['精选', '对外'],
         existing_tags: ['精选'],
-        tags_applied: false,
+        tags_applied: autoApplied,
+        auto_applied: autoApplied,
+        applied_tags: autoApplied ? ['精选', '对外'] : undefined,
       },
     });
     if (p === '/api/ai-tagging/tasks/301/apply' && request.method() === 'POST') {
@@ -154,5 +156,16 @@ test('a batch tagging start 400 error is shown in the dialog instead of being sw
   await dialog.getByText('没有可标注的素材或无权操作', { exact: false }).waitFor();
   assert.equal(result.batchRequests, 1);
   assert.equal(await dialog.getByRole('button', { name: '重试本页', exact: true }).isVisible(), true);
+  assert.equal(applyRequests.length, 0);
+});
+
+test('an auto-applied result is shown as written and needs no extra confirmation', { timeout: 30_000 }, async t => {
+  const { page, applyRequests } = await fixture(t, { autoApplied: true });
+  const dialog = await openTaggingDialog(page);
+
+  await dialog.getByText('本页已自动写入', { exact: false }).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '确认并完成', exact: true }).count(), 0);
+  await dialog.getByRole('button', { name: '完成', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
   assert.equal(applyRequests.length, 0);
 });

@@ -9,7 +9,7 @@ import time
 import unittest
 import io
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
@@ -172,6 +172,67 @@ class AiTaggingApplyTests(unittest.TestCase):
             self.db.execute("SELECT COUNT(*) FROM tasks WHERE task_type = 'ai_tagging'").fetchone()[0],
             3,
         )
+
+    def test_batch_apply_skips_applied_and_reports_other_failures(self):
+        from app.services.ai_tagging import batch_apply_tagging_results
+
+        self.db.execute("INSERT INTO resources VALUES (11, 1, '')")
+        self.db.executemany(
+            "INSERT INTO tasks (id, task_type, status, owner_id, result_data, updated_at) VALUES (?, ?, ?, ?, ?, '')",
+            [
+                (
+                    21,
+                    "ai_tagging",
+                    "completed",
+                    1,
+                    '{"target_type":"resource","target_id":10,"suggested_tags":["suggested"],"tags_applied":true}',
+                ),
+                (
+                    22,
+                    "ai_tagging",
+                    "pending",
+                    1,
+                    '{"target_type":"resource","target_id":11,"suggested_tags":["suggested"]}',
+                ),
+                (
+                    23,
+                    "ai_tagging",
+                    "completed",
+                    2,
+                    '{"target_type":"resource","target_id":11,"suggested_tags":["suggested"]}',
+                ),
+            ],
+        )
+        self.db.commit()
+
+        response = batch_apply_tagging_results(self.db, self.user, [20, 21, 22, 23, 99])
+
+        self.assertEqual(response["applied"], 1)
+        self.assertEqual(response["skipped"], 1)
+        self.assertEqual(response["failed"], 3)
+        self.assertEqual(self.current_tags(), ["keep", "remove", "suggested"])
+        applied_result = json.loads(
+            self.db.execute("SELECT result_data FROM tasks WHERE id = 20").fetchone()[0]
+        )
+        self.assertTrue(applied_result["tags_applied"])
+
+    def test_apply_pending_only_targets_completed_unapplied_tasks(self):
+        from app.services.ai_tagging import apply_pending_tagging_results
+
+        self.db.executemany(
+            "INSERT INTO tasks (id, task_type, status, owner_id, result_data, updated_at) VALUES (?, 'ai_tagging', ?, ?, ?, '')",
+            [
+                (21, "completed", 1, '{"target_type":"resource","target_id":10,"suggested_tags":["suggested"],"tags_applied":true}'),
+                (22, "pending", 1, '{"target_type":"resource","target_id":10,"suggested_tags":["suggested"]}'),
+            ],
+        )
+        self.db.commit()
+
+        response = apply_pending_tagging_results(self.db, self.user)
+
+        self.assertEqual(response["matched"], 1)
+        self.assertEqual(response["applied"], 1)
+        self.assertEqual(self.current_tags(), ["keep", "remove", "suggested"])
 
 
 class ModelTagParserTests(unittest.TestCase):
@@ -441,6 +502,145 @@ class AiQueueLoopTests(unittest.IsolatedAsyncioTestCase):
             queue.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await queue
+
+
+AUTO_APPLY_SCHEMA = """
+CREATE TABLE users (id INTEGER PRIMARY KEY, role TEXT);
+INSERT INTO users VALUES (1, 'user');
+CREATE TABLE resources (
+    id INTEGER PRIMARY KEY,
+    owner_id INTEGER,
+    tags TEXT,
+    management_scope TEXT DEFAULT 'private',
+    deleted_at TEXT
+);
+INSERT INTO resources (id, owner_id, tags) VALUES (10, 1, 'keep');
+CREATE TABLE tags (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE,
+    category TEXT,
+    label TEXT,
+    sort_order INTEGER,
+    created_by INTEGER,
+    created_at TEXT
+);
+INSERT INTO tags (id, name, sort_order) VALUES (1, 'keep', 0), (2, 'suggested', 1);
+CREATE TABLE resource_tags (resource_id INTEGER, tag_id INTEGER, position INTEGER);
+INSERT INTO resource_tags VALUES (10, 1, 0);
+"""
+
+
+class AiTaggingAutoApplyTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._tempdir = tempfile.TemporaryDirectory(prefix="slideflow-ai-auto-")
+        self.addCleanup(self._tempdir.cleanup)
+        self.path = Path(self._tempdir.name) / "worker.sqlite"
+        db = sqlite3.connect(self.path)
+        db.executescript(QUEUE_SCHEMA + AUTO_APPLY_SCHEMA)
+        db.execute(
+            "INSERT INTO tasks "
+            "(id, task_type, status, owner_id, params, progress, total, message, lease_token, lease_until) "
+            "VALUES (1, 'ai_tagging', 'processing', 1, '{\"target_id\":10}', 0, 1, '', 'lease-1', ?)",
+            (time.time() + 60,),
+        )
+        db.commit()
+        db.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def _prepared(self) -> dict:
+        return {
+            "base_url": "http://model.invalid",
+            "api_key": "test",
+            "model": "vision-model",
+            "image_data_url": "data:image/jpeg;base64,AA==",
+            "prompt": "prompt",
+            "disable_thinking": True,
+            "allowed": {"keep", "suggested"},
+            "connection_id": 1,
+            "connection_name": "默认模型",
+            "existing_tags": ["keep"],
+        }
+
+    async def _run_worker(self, auto_apply: bool):
+        claim = {
+            "task_id": 1,
+            "owner_id": 1,
+            "lease_token": "lease-1",
+            "params": '{"target_id":10}',
+        }
+        with (
+            patch.object(ai_tagging_module, "get_db", side_effect=self._connect),
+            patch.object(ai_tagging_module, "_prepare_tagging_payload", return_value=self._prepared()),
+            patch.object(
+                ai_tagging_module,
+                "call_chat_completion_async",
+                new=AsyncMock(return_value='{"tags":["suggested"]}'),
+            ),
+            patch.object(ai_tagging_module.settings, "ai_tagging_auto_apply", auto_apply),
+        ):
+            await ai_tagging_module._run_claimed_tagging_task(claim)
+
+    async def test_worker_writes_suggestions_and_marks_task_applied(self):
+        await self._run_worker(True)
+
+        db = self._connect()
+        self.addCleanup(db.close)
+        task = db.execute("SELECT * FROM tasks WHERE id = 1").fetchone()
+        result = json.loads(task["result_data"])
+        self.assertEqual(task["status"], "completed")
+        self.assertTrue(result["tags_applied"])
+        self.assertTrue(result["auto_applied"])
+        self.assertEqual(result["applied_tags"], ["suggested"])
+        self.assertEqual(result["final_tags"], ["keep", "suggested"])
+        self.assertIn("自动写入 1 个标签", task["message"])
+        self.assertEqual(
+            [row["name"] for row in db.execute(
+                "SELECT tags.name FROM resource_tags JOIN tags ON tags.id = resource_tags.tag_id "
+                "WHERE resource_id = 10 ORDER BY position"
+            )],
+            ["keep", "suggested"],
+        )
+
+    async def test_worker_keeps_manual_confirmation_when_auto_apply_is_disabled(self):
+        await self._run_worker(False)
+
+        db = self._connect()
+        self.addCleanup(db.close)
+        task = db.execute("SELECT * FROM tasks WHERE id = 1").fetchone()
+        result = json.loads(task["result_data"])
+        self.assertEqual(task["status"], "completed")
+        self.assertFalse(result["tags_applied"])
+        self.assertNotIn("auto_applied", result)
+        self.assertEqual(task["message"], "已生成标签建议")
+        self.assertEqual(
+            db.execute("SELECT tags FROM resources WHERE id = 10").fetchone()[0],
+            "keep",
+        )
+
+    async def test_worker_completes_with_a_retryable_error_when_target_was_deleted(self):
+        db = self._connect()
+        db.execute("UPDATE resources SET deleted_at = '2026-12-16T10:05:00' WHERE id = 10")
+        db.commit()
+        db.close()
+
+        await self._run_worker(True)
+
+        db = self._connect()
+        self.addCleanup(db.close)
+        task = db.execute("SELECT * FROM tasks WHERE id = 1").fetchone()
+        result = json.loads(task["result_data"])
+        self.assertEqual(task["status"], "completed")
+        self.assertFalse(result["tags_applied"])
+        self.assertIn("不存在或已删除", result["apply_error"])
+        self.assertEqual(task["message"], "已识别，但标签未自动写入，请人工确认")
+        self.assertEqual(
+            db.execute("SELECT tags FROM resources WHERE id = 10").fetchone()[0],
+            "keep",
+        )
 
 
 if __name__ == "__main__":

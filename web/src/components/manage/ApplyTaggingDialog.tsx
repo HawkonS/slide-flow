@@ -34,6 +34,8 @@ interface ApplyTaggingTask {
     existing_tags?: string[];
     applied_tags?: string[];
     tags_applied?: boolean;
+    auto_applied?: boolean;
+    apply_error?: string;
   };
 }
 
@@ -171,7 +173,12 @@ export function ApplyTaggingDialog({ taskId, open, onOpenChange, onApplied }: Ap
 
             {alreadyApplied && (
               <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-emerald-300">
-                已写入：{result?.applied_tags?.join("、") || "未新增标签"}
+                {result?.auto_applied ? "已自动写入" : "已写入"}：{result?.applied_tags?.join("、") || "未新增标签"}
+              </div>
+            )}
+            {!alreadyApplied && result?.apply_error && (
+              <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+                上次自动写入失败：{result.apply_error}。可确认下方建议后重试。
               </div>
             )}
           </div>

@@ -150,6 +150,8 @@ interface TaskResult {
   applied_tags?: string[];
   final_tags?: string[];
   tags_applied?: boolean;
+  auto_applied?: boolean;
+  apply_error?: string;
   skipped_pages?: number;
   page_count?: number;
   departments_created?: number;
@@ -719,22 +721,30 @@ function TaskDetail({ task, onClose, onApplyTagging, onDelete }: { task: Task; o
                   {result.existing_tags && result.existing_tags.length > 0 && <InfoRow label="已有标签" value={result.existing_tags.join("、")} />}
                   <InfoRow
                     label="写入状态"
-                    value={result.tags_applied ? "已写入" : "待确认"}
+                    value={result.tags_applied
+                      ? (result.auto_applied ? "已自动写入" : "已写入")
+                      : params.target_deleted
+                        ? "素材已删除，未写入"
+                        : result.apply_error
+                          ? "自动写入失败"
+                          : "待确认"}
                     highlight={!result.tags_applied}
                   />
                   {result.tags_applied && <InfoRow label="已写入" value={result.applied_tags?.join("、") || "未新增标签"} />}
-                  {!result.tags_applied && (
-                    params.target_deleted ? (
-                      <p className="mt-3 text-xs text-muted-foreground">目标素材已删除，无法写入标签。</p>
-                    ) : onApplyTagging ? (
-                      <Button
-                        type="button"
-                        className="mt-3 w-full gap-1.5"
-                        onClick={() => { onClose(); onApplyTagging(task); }}
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />应用建议
-                      </Button>
-                    ) : null
+                  {!result.tags_applied && params.target_deleted && (
+                    <p className="mt-3 text-xs text-muted-foreground">目标素材已删除，无法写入标签。</p>
+                  )}
+                  {!result.tags_applied && !params.target_deleted && result.apply_error && (
+                    <p className="mt-3 text-xs text-destructive">{result.apply_error}</p>
+                  )}
+                  {!result.tags_applied && !params.target_deleted && onApplyTagging && (
+                    <Button
+                      type="button"
+                      className="mt-3 w-full gap-1.5"
+                      onClick={() => { onClose(); onApplyTagging(task); }}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />应用建议
+                    </Button>
                   )}
                 </>
               ) : (
@@ -994,6 +1004,10 @@ function TaskFilterBar({
   selectedCount,
   onBulkDelete,
   bulkDeletePending,
+  onBulkApply,
+  bulkApplyDisabled,
+  bulkApplyPending,
+  onApplyAllPending,
 }: {
   isAdmin: boolean;
   ownerFilter: string;
@@ -1007,6 +1021,10 @@ function TaskFilterBar({
   selectedCount: number;
   onBulkDelete?: () => void;
   bulkDeletePending?: boolean;
+  onBulkApply?: () => void;
+  bulkApplyDisabled?: boolean;
+  bulkApplyPending?: boolean;
+  onApplyAllPending?: () => void;
 }) {
   const statusOptions: ChipOption[] = statuses ?? STATUS_FILTERS;
 
@@ -1038,16 +1056,42 @@ function TaskFilterBar({
       )}
 
       {isAdmin && onBulkDelete && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={selectedCount === 0 || bulkDeletePending}
-          onClick={onBulkDelete}
-          className="ml-auto h-8 gap-1.5 px-3 text-sm text-destructive hover:text-destructive"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          删除选中{selectedCount ? `（${selectedCount}）` : ""}
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {onBulkApply && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={selectedCount === 0 || !!bulkApplyDisabled || !!bulkApplyPending}
+              onClick={onBulkApply}
+              className="h-8 gap-1.5 px-3 text-sm"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              应用选中{selectedCount ? `（${selectedCount}）` : ""}
+            </Button>
+          )}
+          {onApplyAllPending && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!!bulkApplyPending}
+              onClick={onApplyAllPending}
+              className="h-8 gap-1.5 px-3 text-sm"
+            >
+              <Check className="h-3.5 w-3.5" />
+              应用全部待确认
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={selectedCount === 0 || bulkDeletePending}
+            onClick={onBulkDelete}
+            className="h-8 gap-1.5 px-3 text-sm text-destructive hover:text-destructive"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            删除选中{selectedCount ? `（${selectedCount}）` : ""}
+          </Button>
+        </div>
       )}
     </div>
   );
@@ -1743,6 +1787,7 @@ function AiTaggingRow({
   const result = task.result_data ?? {};
   const suggestions = result.suggested_tags ?? [];
   const applied = !!result.tags_applied;
+  const applyError = result.apply_error;
   const targetName = task.params.target_name || `素材 #${task.params.target_id ?? "—"}`;
   const targetLinkable = !!task.params.target_detail_token && !task.params.target_deleted;
 
@@ -1800,8 +1845,17 @@ function AiTaggingRow({
               )) : <span className="text-xs text-muted-foreground">无建议标签</span>}
               {suggestions.length > 3 && <span className="text-[10px] text-muted-foreground">+{suggestions.length - 3}</span>}
             </div>
-            <span className={cn("text-[11px]", applied ? "text-emerald-600" : "text-muted-foreground")}>
-              {applied ? `已写入${result.applied_tags?.length ? ` ${result.applied_tags.length} 个` : ""}` : "待确认"}
+            <span className={cn(
+              "text-[11px]",
+              applied ? "text-emerald-600" : applyError || task.params.target_deleted ? "text-destructive" : "text-muted-foreground",
+            )} title={!applied ? applyError : undefined}>
+              {applied
+                ? `${result.auto_applied ? "已自动写入" : "已写入"}${result.applied_tags?.length ? ` ${result.applied_tags.length} 个` : ""}`
+                : task.params.target_deleted
+                  ? "素材已删除，未写入"
+                  : applyError
+                    ? "自动写入失败，可重试"
+                    : "待确认"}
             </span>
           </div>
         ) : isFailed ? (
@@ -1884,6 +1938,8 @@ function TaggingTasksTab({ canManage }: { canManage: boolean }) {
   const [cancelTarget, setCancelTarget] = React.useState<Task | null>(null);
   const [dismissTarget, setDismissTarget] = React.useState<Task | null>(null);
   const [applyTaskId, setApplyTaskId] = React.useState<number | null>(null);
+  const [bulkApplyOpen, setBulkApplyOpen] = React.useState(false);
+  const [applyAllOpen, setApplyAllOpen] = React.useState(false);
   const [ownerFilter, setOwnerFilter] = React.useState<string>("all");
   const [searchInput, setSearchInput] = React.useState("");
   const [search, setSearch] = React.useState("");
@@ -1931,6 +1987,15 @@ function TaggingTasksTab({ canManage }: { canManage: boolean }) {
   const filteredIds = React.useMemo(() => tasks.map((task) => task.id), [tasks]);
   const allSelected = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
   const someSelected = filteredIds.some((id) => selected.has(id)) && !allSelected;
+  const selectedApplicableIds = React.useMemo(
+    () => tasks
+      .filter((task) => selected.has(task.id)
+        && task.status === "completed"
+        && !task.result_data?.tags_applied
+        && !task.params.target_deleted)
+      .map((task) => task.id),
+    [selected, tasks],
+  );
 
   const toggleOne = (id: number) => setSelected((previous) => {
     const next = new Set(previous);
@@ -1989,6 +2054,54 @@ function TaggingTasksTab({ canManage }: { canManage: boolean }) {
     onError: (err: Error) => toast.error(err.message || "批量删除失败"),
   });
 
+  const invalidateTagQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    void queryClient.invalidateQueries({ queryKey: ["resources"] });
+    void queryClient.invalidateQueries({ queryKey: ["resource-detail"] });
+    void queryClient.invalidateQueries({ queryKey: ["shows"] });
+    void queryClient.invalidateQueries({ queryKey: ["home"] });
+  };
+
+  const bulkApplyMutation = useMutation({
+    mutationFn: (ids: number[]) => api<{ applied: number; skipped: number; failed: number; errors: Array<{ task_id: number; message: string }> }>(
+      "/api/ai-tagging/tasks/batch-apply",
+      { method: "POST", json: { task_ids: ids } },
+    ),
+    onSuccess: (result) => {
+      if (result.applied > 0) {
+        toast.success(`已写入 ${result.applied} 条任务的标签${result.failed ? `，${result.failed} 条未写入` : ""}`);
+      } else if (result.failed > 0) {
+        toast.error(result.errors[0]?.message || "应用标签失败");
+      } else {
+        toast.info("没有需要写入的标签");
+      }
+      setBulkApplyOpen(false);
+      setSelected(new Set());
+      invalidateTagQueries();
+    },
+    onError: (err: Error) => toast.error(err.message || "应用标签失败"),
+  });
+
+  const applyAllMutation = useMutation({
+    mutationFn: () => api<{ matched: number; applied: number; skipped: number; failed: number; errors: Array<{ task_id: number; message: string }> }>(
+      "/api/ai-tagging/tasks/apply-pending",
+      { method: "POST", json: ownerIdParam != null ? { owner_id: ownerIdParam } : {} },
+    ),
+    onSuccess: (result) => {
+      if (result.matched === 0) {
+        toast.info("没有待确认的标注任务");
+      } else if (result.applied > 0) {
+        toast.success(`已写入 ${result.applied} 条任务的标签${result.failed ? `，${result.failed} 条未写入` : ""}`);
+      } else if (result.failed > 0) {
+        toast.error(result.errors[0]?.message || "应用标签失败");
+      }
+      setApplyAllOpen(false);
+      setSelected(new Set());
+      invalidateTagQueries();
+    },
+    onError: (err: Error) => toast.error(err.message || "应用全部标注失败"),
+  });
+
   const showOwner = canManage;
   const emptyText = search
     ? `没有匹配“${search}”的标注任务`
@@ -2011,6 +2124,10 @@ function TaggingTasksTab({ canManage }: { canManage: boolean }) {
         selectedCount={selected.size}
         bulkDeletePending={bulkDeleteMutation.isPending}
         onBulkDelete={() => setBulkDeleteOpen(true)}
+        onBulkApply={() => setBulkApplyOpen(true)}
+        bulkApplyDisabled={selectedApplicableIds.length === 0}
+        bulkApplyPending={bulkApplyMutation.isPending || applyAllMutation.isPending}
+        onApplyAllPending={() => setApplyAllOpen(true)}
       />
 
       <div ref={listContainerRef} className="surface min-h-0 flex-1 overflow-auto">
@@ -2135,6 +2252,26 @@ function TaggingTasksTab({ canManage }: { canManage: boolean }) {
         destructive
         loading={bulkDeleteMutation.isPending}
         onConfirm={() => bulkDeleteMutation.mutate(Array.from(selected), { onSuccess: () => setBulkDeleteOpen(false) })}
+      />
+
+      <ConfirmDialog
+        open={bulkApplyOpen}
+        onOpenChange={setBulkApplyOpen}
+        title="应用选中的标注建议"
+        description={`确定把选中的 ${selectedApplicableIds.length} 条任务的建议标签追加到对应素材吗？已有标签会保留；未完成、已写入或素材已删除的任务会被跳过。`}
+        confirmLabel={`应用 ${selectedApplicableIds.length} 条`}
+        loading={bulkApplyMutation.isPending}
+        onConfirm={() => bulkApplyMutation.mutate(selectedApplicableIds)}
+      />
+
+      <ConfirmDialog
+        open={applyAllOpen}
+        onOpenChange={setApplyAllOpen}
+        title="应用全部待确认建议"
+        description={`确定把${ownerIdParam != null ? "当前提交人筛选范围内" : "当前账号可管理"}所有“已完成但待确认”的标注任务写入素材吗？已有标签会保留，未写入的旧任务也会一并处理。`}
+        confirmLabel="全部应用"
+        loading={applyAllMutation.isPending}
+        onConfirm={() => applyAllMutation.mutate()}
       />
     </div>
   );

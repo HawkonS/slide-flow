@@ -114,6 +114,7 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
             {"key": "app.ai_tagging_timeout_seconds", "label": "AI 打标单次请求读超时（秒）", "default": "300", "type": "int", "hot_reload": False, "desc": "百炼视觉模型非流式调用单次请求的读取超时；低于 300 秒会按 300 秒执行"},
             {"key": "app.ai_tagging_deadline_seconds", "label": "AI 打标任务总时限（秒）", "default": "900", "type": "int", "hot_reload": False, "desc": "单个智能标注任务包含重试的总 wall-clock 时限，避免无限占用 worker"},
             {"key": "app.ai_tagging_lease_seconds", "label": "AI 打标任务租约（秒）", "default": "120", "type": "int", "hot_reload": False, "desc": "worker 异常退出后的任务回收等待时间；运行中通过心跳自动续约"},
+            {"key": "app.ai_tagging_auto_apply", "label": "AI 识别完成后自动写入标签", "default": "true", "type": "bool", "hot_reload": False, "desc": "开启后，视觉模型返回的系统分类标签会自动追加到素材并保留已有标签，任务直接显示为已写入；关闭时仅生成建议，等待人工确认。修改后需重启服务"},
             {"key": "app.user_custom_tags", "label": "允许自定义分类标签", "default": "false", "type": "bool", "hot_reload": True, "desc": "开启后素材编辑可自由创建分类标签；关闭后只能选择管理员预设的分类标签"},
             {"key": "app.user_custom_user_tags", "label": "允许自定义用户标签", "default": "false", "type": "bool", "hot_reload": True, "desc": "开启后用户编辑可自由创建用户标签；关闭后只能选择管理员预设的用户标签"},
             {"key": "app.user_custom_status_tags", "label": "允许自定义状态标签", "default": "false", "type": "bool", "hot_reload": True, "desc": "开启后普通用户可在素材编辑时创建状态标签；关闭后仅管理员可添加"},
@@ -362,6 +363,7 @@ _PROP_TO_ATTR: dict[str, str] = {
     "app.ai_tagging_timeout_seconds": "ai_tagging_timeout_seconds",
     "app.ai_tagging_deadline_seconds": "ai_tagging_deadline_seconds",
     "app.ai_tagging_lease_seconds": "ai_tagging_lease_seconds",
+    "app.ai_tagging_auto_apply": "ai_tagging_auto_apply",
     "app.user_custom_tags": "user_custom_tags",
     "app.user_custom_user_tags": "user_custom_user_tags",
     "app.user_custom_status_tags": "user_custom_status_tags",
@@ -467,6 +469,7 @@ class Settings:
     ai_tagging_timeout_seconds: int = int(DEFAULT_PROPERTIES["app.ai_tagging_timeout_seconds"])
     ai_tagging_deadline_seconds: int = int(DEFAULT_PROPERTIES["app.ai_tagging_deadline_seconds"])
     ai_tagging_lease_seconds: int = int(DEFAULT_PROPERTIES["app.ai_tagging_lease_seconds"])
+    ai_tagging_auto_apply: bool = _parse_bool(DEFAULT_PROPERTIES["app.ai_tagging_auto_apply"])
     user_custom_tags: bool = _parse_bool(DEFAULT_PROPERTIES["app.user_custom_tags"])
     user_custom_user_tags: bool = _parse_bool(DEFAULT_PROPERTIES["app.user_custom_user_tags"])
     user_custom_status_tags: bool = _parse_bool(DEFAULT_PROPERTIES["app.user_custom_status_tags"])
@@ -696,6 +699,7 @@ def load_settings() -> Settings:
         ai_tagging_timeout_seconds, int(get_value("app.ai_tagging_deadline_seconds"))
     )
     ai_tagging_lease_seconds = max(10, int(get_value("app.ai_tagging_lease_seconds")))
+    ai_tagging_auto_apply = _parse_bool(get_value("app.ai_tagging_auto_apply"))
     user_custom_tags = _parse_bool(get_value("app.user_custom_tags"))
     user_custom_user_tags = _parse_bool(get_value("app.user_custom_user_tags"))
     user_custom_status_tags = _parse_bool(get_value("app.user_custom_status_tags"))
@@ -792,6 +796,7 @@ def load_settings() -> Settings:
         ai_tagging_timeout_seconds=ai_tagging_timeout_seconds,
         ai_tagging_deadline_seconds=ai_tagging_deadline_seconds,
         ai_tagging_lease_seconds=ai_tagging_lease_seconds,
+        ai_tagging_auto_apply=ai_tagging_auto_apply,
         user_custom_tags=user_custom_tags,
         user_custom_user_tags=user_custom_user_tags,
         user_custom_status_tags=user_custom_status_tags,

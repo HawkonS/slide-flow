@@ -12,7 +12,9 @@ from app.core.permissions import require_user
 from app.routers.dependencies import ApiPayload, db_dep
 from app.services.ai_tagging import (
     TaggingConflictError,
+    apply_pending_tagging_results,
     apply_tagging_result,
+    batch_apply_tagging_results,
     create_tagging_task,
     create_tagging_tasks,
 )
@@ -28,6 +30,14 @@ class ApplyTaggingPayload(ApiPayload):
 
 class BatchTaggingPayload(ApiPayload):
     resource_ids: list[int] = Field(..., min_length=1, max_length=1000)
+
+
+class BatchApplyTaggingPayload(ApiPayload):
+    task_ids: list[int] = Field(..., min_length=1, max_length=1000)
+
+
+class ApplyPendingTaggingPayload(ApiPayload):
+    owner_id: int | None = Field(default=None, ge=1)
 
 
 def _start_error(exc: Exception) -> HTTPException:
@@ -85,3 +95,28 @@ def apply_tags(
     except Exception as exc:
         raise _start_error(exc) from exc
     return {"ok": True, **result}
+
+
+@router.post("/api/ai-tagging/tasks/batch-apply")
+def apply_tags_batch(
+    payload: BatchApplyTaggingPayload,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, Any]:
+    try:
+        return batch_apply_tagging_results(db, user, payload.task_ids)
+    except Exception as exc:
+        raise _start_error(exc) from exc
+
+
+@router.post("/api/ai-tagging/tasks/apply-pending")
+def apply_pending_tags(
+    payload: ApplyPendingTaggingPayload,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, Any]:
+    """Apply every completed, still-pending suggestion visible to the caller."""
+    try:
+        return apply_pending_tagging_results(db, user, payload.owner_id)
+    except Exception as exc:
+        raise _start_error(exc) from exc

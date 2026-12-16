@@ -530,13 +530,48 @@ async def _run_claimed_tagging_task(claim: dict[str, Any]) -> None:
             "existing_tags": prepared["existing_tags"],
             "tags_applied": False,
         }
+        message = "已生成标签建议"
+        if settings.ai_tagging_auto_apply:
+            # Flush the tag write and the task completion in one transaction.
+            # If another worker reclaimed the lease, _task_update rolls back
+            # both, so a stale worker can never change resource tags.
+            owns_transaction = not db.in_transaction
+            if owns_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            try:
+                apply_error = _auto_apply_tagging_result(
+                    db,
+                    owner_id=owner_id,
+                    target_id=int(params["target_id"]),
+                    result=result,
+                )
+            except Exception as exc:
+                if db.in_transaction:
+                    db.rollback()
+                logger.warning("AI 标注自动写入标签失败: task=%s", task_id, exc_info=True)
+                for key in ("tags_applied", "applied_tags", "final_tags", "auto_applied"):
+                    result.pop(key, None)
+                result["apply_error"] = "标签自动写入失败，请人工确认或重试"
+                message = "已识别，但标签自动写入失败，请人工确认"
+            else:
+                if apply_error:
+                    result["apply_error"] = apply_error
+                    message = "已识别，但标签未自动写入，请人工确认"
+                elif result.get("tags_applied"):
+                    result["auto_applied"] = True
+                    applied_count = len(result.get("applied_tags") or [])
+                    message = (
+                        f"已识别并自动写入 {applied_count} 个标签"
+                        if applied_count
+                        else "已识别，无需新增标签"
+                    )
         _task_update(
             db,
             task_id,
             owner_id,
             lease_token=lease_token,
             status="completed",
-            message="已生成标签建议",
+            message=message,
             progress=1,
             total=1,
             result_data=result,
@@ -717,6 +752,95 @@ def create_tagging_tasks(
     return task_items
 
 
+def _error_text(exc: Exception) -> str:
+    detail = getattr(exc, "detail", None)
+    return str(detail or exc or "处理失败")
+
+
+def _apply_suggestions_to_resource(
+    db: sqlite3.Connection,
+    *,
+    target_id: int,
+    result: dict[str, Any],
+    selected_tags: list[str],
+    final_tags: list[str] | None,
+    created_by: int | None,
+) -> dict[str, Any]:
+    """Merge confirmed suggestions into the resource's current tags.
+
+    The caller owns the transaction and must have checked that the task /
+    request is allowed to write this resource.
+    """
+    suggestions = set(result.get("suggested_tags") or [])
+    current_definitions = {
+        str(item["name"]) for item in db.execute("SELECT name FROM tags").fetchall()
+    }
+    selected = [
+        tag
+        for tag in parse_tag_names(selected_tags)
+        if tag in suggestions and tag in current_definitions
+    ]
+    existing = entity_tag_names(
+        db, relation_table="resource_tags", entity_column="resource_id", entity_id=target_id
+    )
+    if final_tags is not None and "existing_tags" in result and result.get("existing_tags") is not None:
+        raw_baseline = result.get("existing_tags")
+        baseline = [
+            item for item in raw_baseline
+            if isinstance(item, str) and item.strip()
+        ] if isinstance(raw_baseline, list) else None
+        if baseline is not None and [item.strip() for item in baseline] != existing:
+            raise TaggingConflictError(
+                "标签已在识别期间发生变化，请重新识别或仅提交本次新增的建议标签"
+            )
+    if final_tags is None:
+        merged = list(dict.fromkeys([*existing, *selected]))
+    else:
+        merged = validate_tag_names(final_tags)
+        unknown = [tag for tag in merged if tag not in current_definitions]
+        if unknown:
+            raise ValueError(f"标签定义不存在：{'、'.join(unknown[:5])}")
+        selected = [tag for tag in selected if tag in merged]
+    set_entity_tags(
+        db,
+        relation_table="resource_tags",
+        entity_column="resource_id",
+        entity_id=target_id,
+        names=merged,
+        cache_table="resources",
+        created_by=created_by,
+    )
+    result.update({"tags_applied": True, "applied_tags": selected, "final_tags": merged})
+    return {"tags": merged, "applied_tags": selected}
+
+
+def _auto_apply_tagging_result(
+    db: sqlite3.Connection,
+    *,
+    owner_id: int,
+    target_id: int,
+    result: dict[str, Any],
+) -> str | None:
+    """Apply a completed worker's suggestions, or return a readable reason."""
+    resource = db.execute("SELECT * FROM resources WHERE id = ?", (target_id,)).fetchone()
+    if resource is None or (
+        "deleted_at" in resource.keys() and resource["deleted_at"]
+    ):
+        return "目标素材不存在或已删除"
+    owner = db.execute("SELECT * FROM users WHERE id = ?", (owner_id,)).fetchone()
+    if owner is None or not can_manage_resource(db, resource, owner):
+        return "当前用户已无素材管理权限"
+    _apply_suggestions_to_resource(
+        db,
+        target_id=target_id,
+        result=result,
+        selected_tags=list(result.get("suggested_tags") or []),
+        final_tags=None,
+        created_by=owner_id,
+    )
+    return None
+
+
 def apply_tagging_result(
     db: sqlite3.Connection,
     user: sqlite3.Row,
@@ -737,16 +861,6 @@ def apply_tagging_result(
     if target_type != "resource":
         raise ValueError("当前仅支持单页素材智能标注")
     validate_resource_for_start(db, user, target_id)
-    suggestions = set(result.get("suggested_tags") or [])
-    current_definitions = {
-        str(item["name"]) for item in db.execute("SELECT name FROM tags").fetchall()
-    }
-    selected = [
-        tag
-        for tag in parse_tag_names(selected_tags)
-        if tag in suggestions and tag in current_definitions
-    ]
-    relation_table, entity_column, cache_table = "resource_tags", "resource_id", "resources"
     owns_transaction = not db.in_transaction
     if owns_transaction:
         # Serialize the baseline check and the replacement.  Without this an
@@ -754,44 +868,98 @@ def apply_tagging_result(
         # confirmation to remove it again.
         db.execute("BEGIN IMMEDIATE")
     try:
-        existing = entity_tag_names(
-            db, relation_table=relation_table, entity_column=entity_column, entity_id=target_id
-        )
-        if final_tags is not None and "existing_tags" in result and result.get("existing_tags") is not None:
-            raw_baseline = result.get("existing_tags")
-            baseline = [
-                item for item in raw_baseline
-                if isinstance(item, str) and item.strip()
-            ] if isinstance(raw_baseline, list) else None
-            if baseline is not None and [item.strip() for item in baseline] != existing:
-                raise TaggingConflictError(
-                    "标签已在识别期间发生变化，请重新识别或仅提交本次新增的建议标签"
-                )
-        if final_tags is None:
-            merged = list(dict.fromkeys([*existing, *selected]))
-        else:
-            merged = validate_tag_names(final_tags)
-            unknown = [tag for tag in merged if tag not in current_definitions]
-            if unknown:
-                raise ValueError(f"标签定义不存在：{'、'.join(unknown[:5])}")
-            selected = [tag for tag in selected if tag in merged]
-        set_entity_tags(
+        response = _apply_suggestions_to_resource(
             db,
-            relation_table=relation_table,
-            entity_column=entity_column,
-            entity_id=target_id,
-            names=merged,
-            cache_table=cache_table,
+            target_id=target_id,
+            result=result,
+            selected_tags=selected_tags,
+            final_tags=final_tags,
             created_by=int(user["id"]),
         )
-        result.update({"tags_applied": True, "applied_tags": selected, "final_tags": merged})
         db.execute(
             "UPDATE tasks SET result_data = ?, updated_at = ? WHERE id = ?",
             (_safe_json(result), now_iso(), task_id),
         )
         db.commit()
-        return {"tags": merged, "applied_tags": selected}
+        return response
     except Exception:
         if owns_transaction and db.in_transaction:
             db.rollback()
         raise
+
+
+def batch_apply_tagging_results(
+    db: sqlite3.Connection,
+    user: sqlite3.Row,
+    task_ids: list[int],
+) -> dict[str, Any]:
+    """Apply every selected completed task's suggestions, preserving tag order."""
+    applied = 0
+    skipped = 0
+    errors: list[dict[str, Any]] = []
+    for task_id in list(dict.fromkeys(int(value) for value in task_ids)):
+        row = db.execute(
+            "SELECT * FROM tasks WHERE id = ? AND task_type = 'ai_tagging'",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            errors.append({"task_id": task_id, "message": "标注任务不存在"})
+            continue
+        if int(row["owner_id"]) != int(user["id"]) and str(user["role"]) not in {"admin", "system_admin"}:
+            errors.append({"task_id": task_id, "message": "无权操作此标注任务"})
+            continue
+        if row["status"] != "completed":
+            errors.append({"task_id": task_id, "message": "标注任务尚未完成"})
+            continue
+        try:
+            result = json.loads(row["result_data"] or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        if result.get("tags_applied"):
+            skipped += 1
+            continue
+        try:
+            apply_tagging_result(
+                db,
+                user,
+                task_id,
+                list(result.get("suggested_tags") or []),
+            )
+            applied += 1
+        except Exception as exc:
+            errors.append({"task_id": task_id, "message": _error_text(exc)})
+    return {
+        "applied": applied,
+        "skipped": skipped,
+        "failed": len(errors),
+        "errors": errors[:20],
+    }
+
+
+def apply_pending_tagging_results(
+    db: sqlite3.Connection,
+    user: sqlite3.Row,
+    owner_id: int | None = None,
+) -> dict[str, Any]:
+    """Apply all completed, not-yet-applied AI tasks visible to this user."""
+    clauses = [
+        "task_type = 'ai_tagging'",
+        "status = 'completed'",
+        "COALESCE(json_extract(result_data, '$.tags_applied'), 0) = 0",
+    ]
+    params: list[Any] = []
+    if str(user["role"]) not in {"admin", "system_admin"}:
+        clauses.append("owner_id = ?")
+        params.append(int(user["id"]))
+    elif owner_id is not None:
+        clauses.append("owner_id = ?")
+        params.append(int(owner_id))
+    rows = db.execute(
+        f"SELECT id FROM tasks WHERE {' AND '.join(clauses)} ORDER BY id",
+        params,
+    ).fetchall()
+    task_ids = [int(row["id"]) for row in rows]
+    return {
+        "matched": len(task_ids),
+        **batch_apply_tagging_results(db, user, task_ids),
+    }

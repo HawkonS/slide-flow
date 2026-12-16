@@ -15,6 +15,8 @@ interface TaggingResult {
   existing_tags?: string[];
   applied_tags?: string[];
   tags_applied?: boolean;
+  auto_applied?: boolean;
+  apply_error?: string;
 }
 
 interface TaggingTask {
@@ -136,6 +138,19 @@ export function BatchSmartTaggingDialog({ open, onOpenChange, resourceIds, resou
   const taskFailed = activeState.status === "failed" || task?.status === "failed";
   const taskCompleted = task?.status === "completed";
   const isApplied = activeState.status === "applied" || task?.result_data?.tags_applied === true;
+  const autoApplied = task?.result_data?.auto_applied === true;
+  const notifiedAppliedTask = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      notifiedAppliedTask.current = null;
+      return;
+    }
+    if (!activeState.taskId || task?.result_data?.tags_applied !== true || notifiedAppliedTask.current === activeState.taskId) return;
+    notifiedAppliedTask.current = activeState.taskId;
+    void queryClient.invalidateQueries({ queryKey: ["resources"] });
+    void queryClient.invalidateQueries({ queryKey: ["resource-detail"] });
+  }, [open, activeState.taskId, task?.result_data?.tags_applied, queryClient]);
 
   const applyMutation = useMutation({
     mutationFn: () => {
@@ -251,7 +266,7 @@ export function BatchSmartTaggingDialog({ open, onOpenChange, resourceIds, resou
                 </div>
                 {taskRunning || activeState.status === "starting" ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{task?.message || "正在分析图片…"}</div> : taskFailed ? <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{activeState.error || task?.error_message || "智能识别失败"}</div> : taskCompleted && suggestions.length ? <div className="grid gap-2">{suggestions.map((tag) => <label key={tag} className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm ${isApplied ? "opacity-70" : "cursor-pointer hover:bg-muted/50"}`}><Checkbox checked={activeState.selected.includes(tag) || (isApplied && (task.result_data?.applied_tags ?? []).includes(tag))} disabled={isApplied} onCheckedChange={(checked) => setSelected(tag, checked === true)} /><span className="min-w-0 flex-1 break-words">{tag}</span>{existingTags.includes(tag) && <span className="text-[11px] text-muted-foreground">已有</span>}</label>)}</div> : taskCompleted ? <div className="rounded-md border border-dashed px-3 py-7 text-center text-sm text-muted-foreground">模型没有找到合适的系统分类标签</div> : consented && activeState.status === "idle" ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />准备识别…</div> : <p className="py-8 text-sm text-muted-foreground">等待识别</p>}
               </div>
-              {isApplied && <p className="text-xs text-emerald-700 dark:text-emerald-400">本页已确认，写入的标签已追加到素材。</p>}
+              {isApplied && <p className="text-xs text-emerald-700 dark:text-emerald-400">{autoApplied ? "本页已自动写入，标签已追加到素材。" : "本页已确认，写入的标签已追加到素材。"}</p>}
             </div>
           </div>
         )}
@@ -261,7 +276,7 @@ export function BatchSmartTaggingDialog({ open, onOpenChange, resourceIds, resou
             <Button type="button" variant="outline" size="icon" title="上一页素材" aria-label="上一页素材" disabled={activeIndex <= 0} onClick={goPrevious}><ArrowLeft className="h-4 w-4" /></Button>
             <Button type="button" variant="outline" size="icon" title="下一页素材" aria-label="下一页素材" disabled={activeIndex >= resourceIds.length - 1} onClick={goNext}><ArrowRight className="h-4 w-4" /></Button>
           </div>
-          {!consented ? <><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button><Button type="button" className="gap-1.5" disabled={!resourceIds.length} onClick={() => setConsented(true)}><Sparkles className="h-4 w-4" />开始识别</Button></> : taskFailed ? <Button type="button" variant="outline" className="gap-1.5" onClick={retry}><RotateCcw className="h-4 w-4" />重试本页</Button> : taskCompleted && !isApplied ? <><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>稍后继续</Button><Button type="button" className="gap-1.5" disabled={applyMutation.isPending} onClick={() => applyMutation.mutate()}>{applyMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}{activeIndex === resourceIds.length - 1 ? "确认并完成" : "确认并下一页"}</Button></> : isApplied ? <Button type="button" onClick={() => activeIndex < resourceIds.length - 1 ? goNext() : onOpenChange(false)}>{activeIndex === resourceIds.length - 1 ? "完成" : "下一页"}</Button> : <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>}
+          {!consented ? <><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button><Button type="button" className="gap-1.5" disabled={!resourceIds.length} onClick={() => setConsented(true)}><Sparkles className="h-4 w-4" />开始识别</Button></> : taskFailed ? <Button type="button" variant="outline" className="gap-1.5" onClick={retry}><RotateCcw className="h-4 w-4" />重试本页</Button> : taskCompleted && !isApplied ? <><Button type="button" variant="outline" onClick={() => onOpenChange(false)}>稍后继续</Button><Button type="button" className="gap-1.5" disabled={applyMutation.isPending} onClick={() => applyMutation.mutate()}>{applyMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}{activeIndex === resourceIds.length - 1 ? "确认并完成" : "确认并下一页"}</Button></> : isApplied ? <Button type="button" onClick={() => { if (activeIndex < resourceIds.length - 1) { goNext(); } else { onComplete(); onOpenChange(false); } }}>{activeIndex === resourceIds.length - 1 ? "完成" : "下一页"}</Button> : <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

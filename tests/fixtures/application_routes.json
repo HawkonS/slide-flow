@@ -1992,5 +1992,21 @@
     "methods": [
       "GET"
     ]
+  },
+  {
+    "path": "/api/ai-tagging/tasks/batch-apply",
+    "name": "apply_tags_batch",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/ai-tagging/tasks/apply-pending",
+    "name": "apply_pending_tags",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
   }
 ]
