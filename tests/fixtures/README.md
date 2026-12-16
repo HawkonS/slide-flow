@@ -4,8 +4,8 @@
 updated on 2026-12-16 from `app.main.app`. The capture imported the application
 but did not enter its startup/lifespan or initialize the live database.
 
-The baseline contains 247 registered routes (245 HTTP, one WebSocket and one
-static mount) and 201 OpenAPI paths. It includes the reviewed setup,
+The baseline contains 249 registered routes (247 HTTP, one WebSocket and one
+static mount) and 203 OpenAPI paths. It includes the reviewed setup,
 password-reset, paginated user management, bounded user search, managed user
 avatar, resource-share, renderer-font-task, renderer batch-source and bounded log-tail contracts,
 plus persistent system-upgrade status.
@@ -95,6 +95,17 @@ The reliable-download review adds GET `/api/downloads/{task_id}/status`, an
 authenticated, path-free snapshot that reconciles missed task events. It uses
 the file endpoint's owner/admin and live-session checks; no existing route or
 model changed.
+
+The resource bulk-download review adds POST `/api/resources/bulk-download`,
+POST `/api/resources/bulk-summary`, the `ResourceBulkDownloadPayload` model and
+the `ResourceBulkSummaryPayload` model. The download defaults to merging the
+selected current versions into one PPTX in request order, with optional
+embedded fonts or a PPT-plus-fonts archive. `mode=separate` keeps the existing
+per-page ZIP downloads, including PNG at the requested resolution. The summary
+endpoint returns the selected names and current version numbers in request
+order so the UI can confirm and reorder the merge. GET `/api/resources/ids`
+now follows the requested list sort order for select-all; its response shape is
+unchanged.
 
 The page-title extraction review adds GET `/api/resources/{resource_id}/page-title`.
 It reads the current version's single-page PPT, requires management permission,

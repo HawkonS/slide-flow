@@ -3,7 +3,7 @@ import { useSceneFilters } from "@/lib/tag-defaults";
 import { useOpenDetail, useRestoreListScroll } from "@/lib/detail-navigation";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Copy, ListChecks, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, ListChecks, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -154,6 +154,7 @@ export function ResourcesPage() {
     Preview?: typeof import("@/components/resource/ResourcePreviewDialog").ResourcePreviewDialog;
     BatchEdit?: typeof import("@/components/manage/BatchEditDialog").BatchEditDialog;
     BatchTagging?: typeof import("@/components/resource/BatchSmartTaggingDialog").BatchSmartTaggingDialog;
+    BatchDownload?: typeof import("@/components/resource/ResourceBulkDownloadDialog").ResourceBulkDownloadDialog;
   }>({});
   const pendingDialog = React.useRef<AbortController | null>(null);
   const [dialogLoading, setDialogLoading] = React.useState<string | null>(null);
@@ -322,6 +323,33 @@ export function ResourcesPage() {
       setBatchTaggingOpen(true);
     };
   });
+  const [batchDownloadOpen, setBatchDownloadOpen] = React.useState(false);
+  const [batchDownloadIds, setBatchDownloadIds] = React.useState<number[]>([]);
+  const [batchDownloadHints, setBatchDownloadHints] = React.useState<
+    Record<number, { name: string; version_no: number }>
+  >({});
+  const handleBatchDownload = () => {
+    const ids = [...selectedIds];
+    const hints: Record<number, { name: string; version_no: number }> = {};
+    ids.forEach((id) => {
+      const resource = resourceCacheRef.current.get(id);
+      if (resource) {
+        hints[id] = {
+          name: resource.name,
+          version_no: resource.current?.version_no ?? resource.current_version ?? 1,
+        };
+      }
+    });
+    return openDialog("正在打开批量下载窗口", async () => {
+      const { ResourceBulkDownloadDialog: BatchDownload } = await import("@/components/resource/ResourceBulkDownloadDialog");
+      return () => {
+        setDialogComponents((prev) => ({ ...prev, BatchDownload }));
+        setBatchDownloadIds(ids);
+        setBatchDownloadHints(hints);
+        setBatchDownloadOpen(true);
+      };
+    });
+  };
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const deleteSelected = async () => {
@@ -439,6 +467,22 @@ export function ResourcesPage() {
             <Button variant="ghost" size="sm" className="h-7 px-1" onClick={clearSelection}>清空</Button>
           </>}
           <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1"
+              disabled={!selectedIds.size || selectedIds.size > 1000 || !allManageable}
+              title={
+                selectedIds.size > 1000
+                  ? "一次最多批量下载 1000 项素材"
+                  : selectedIds.size > 0 && !allManageable
+                    ? "批量下载仅支持所选素材全部可管理时使用"
+                    : undefined
+              }
+              onClick={() => void handleBatchDownload()}
+            >
+              <Download className="h-3.5 w-3.5" />批量下载
+            </Button>
             {user && <DropdownMenu open={addOpen} onOpenChange={setAddOpen}>
               <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="h-8 gap-1" disabled={!selectedIds.size || adding}><Plus className="h-3.5 w-3.5" />添加到放映</Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
@@ -572,6 +616,12 @@ export function ResourcesPage() {
           clearSelection();
           void queryClient.invalidateQueries({ queryKey: ["resources"] });
         }}
+      />}
+      {dialogComponents.BatchDownload && batchDownloadOpen && <dialogComponents.BatchDownload
+        open={batchDownloadOpen}
+        onOpenChange={setBatchDownloadOpen}
+        resourceIds={batchDownloadIds}
+        resourceHints={batchDownloadHints}
       />}
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent className="max-w-md">

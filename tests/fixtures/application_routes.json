@@ -1292,6 +1292,22 @@
     ]
   },
   {
+    "path": "/api/resources/bulk-summary",
+    "name": "bulk_resource_summary",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resources/bulk-download",
+    "name": "bulk_download_resources",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/resources/duplicates/scan",
     "name": "scan_resource_duplicates",
     "kind": "http",

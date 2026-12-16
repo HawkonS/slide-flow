@@ -21,6 +21,21 @@ class ResourceBatchDeletePayload(ResourceDeletePreviewPayload, ResourceDeleteOpt
     pass
 
 
+class ResourceBulkDownloadPayload(ApiPayload):
+    """批量下载所选素材的当前版本；默认按传入顺序合并为一份 PPT。"""
+
+    resource_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(min_length=1, max_length=1000)
+    mode: Literal["merged", "separate"] = "merged"
+    format: Literal["pptx-embedded", "pptx", "zip", "png"] = "pptx"
+    resolution: Literal["4k", "2k", "1080p", "720p"] = "4k"
+
+
+class ResourceBulkSummaryPayload(ApiPayload):
+    """批量读取可下载素材的名称与当前版本，用于确认合并页序。"""
+
+    resource_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(min_length=1, max_length=1000)
+
+
 class ResourceMergePayload(ApiPayload):
     """把一个素材的整条版本序列并入另一个素材。"""
 

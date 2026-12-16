@@ -7551,6 +7551,84 @@
         }
       }
     },
+    "/api/resources/bulk-summary": {
+      "post": {
+        "summary": "Bulk Resource Summary",
+        "description": "按传入顺序返回所选素材名称与当前版本，供批量下载确认合并页序。",
+        "operationId": "bulk_resource_summary_api_resources_bulk_summary_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceBulkSummaryPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Bulk Resource Summary Api Resources Bulk Summary Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/bulk-download": {
+      "post": {
+        "summary": "Bulk Download Resources",
+        "description": "批量下载所选素材当前版本；默认按传入顺序合并为一份 PPT。",
+        "operationId": "bulk_download_resources_api_resources_bulk_download_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceBulkDownloadPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resources/duplicates/scan": {
       "post": {
         "summary": "Scan Resource Duplicates",
@@ -13043,6 +13121,79 @@
           "resource_ids"
         ],
         "title": "ResourceBatchDeletePayload"
+      },
+      "ResourceBulkDownloadPayload": {
+        "properties": {
+          "resource_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Resource Ids"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "merged",
+              "separate"
+            ],
+            "title": "Mode",
+            "default": "merged"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "pptx-embedded",
+              "pptx",
+              "zip",
+              "png"
+            ],
+            "title": "Format",
+            "default": "pptx"
+          },
+          "resolution": {
+            "type": "string",
+            "enum": [
+              "4k",
+              "2k",
+              "1080p",
+              "720p"
+            ],
+            "title": "Resolution",
+            "default": "4k"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "resource_ids"
+        ],
+        "title": "ResourceBulkDownloadPayload",
+        "description": "批量下载所选素材的当前版本；默认按传入顺序合并为一份 PPT。"
+      },
+      "ResourceBulkSummaryPayload": {
+        "properties": {
+          "resource_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Resource Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "resource_ids"
+        ],
+        "title": "ResourceBulkSummaryPayload",
+        "description": "批量读取可下载素材的名称与当前版本，用于确认合并页序。"
       },
       "ResourceDeleteOptions": {
         "properties": {

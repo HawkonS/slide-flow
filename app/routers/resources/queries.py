@@ -145,7 +145,7 @@ def list_resource_ids(
     复用 list_resources 的 SQL WHERE 构建逻辑，确保权限/可见性/筛选行为一致。
     """
     _reject_removed_query_params(request, "tag", "resource_type")
-    where_clause, _, params = _build_resource_query_sql(
+    where_clause, order_sql, params = _build_resource_query_sql(
         user, manageable_only=manageable_only,
         search=search, tags=tags, tags_mode=tags_mode,
         subject=subject, status=status,
@@ -154,7 +154,7 @@ def list_resource_ids(
         db=db,
     )
     rows = db.execute(
-        f"SELECT r.id FROM resources r WHERE {where_clause}", params,
+        f"SELECT r.id FROM resources r WHERE {where_clause} ORDER BY {order_sql}", params,
     ).fetchall()
     return {"ids": [int(r["id"]) for r in rows]}
 

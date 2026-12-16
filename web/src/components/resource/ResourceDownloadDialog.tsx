@@ -1,5 +1,4 @@
 import * as React from "react";
-import { Archive, ChevronDown, Download, Image, Loader2, Presentation } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -11,15 +10,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import type { DownloadProgressState } from "@/components/common/DownloadProgress";
 import {
   downloadWithProgress,
@@ -28,7 +18,7 @@ import {
   resourceDownloadUrl,
 } from "@/lib/fonts";
 import { Resource, ResourceVersion } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { ResourceDownloadFormatOptions } from "./ResourceDownloadFormatOptions";
 
 export interface ResourceDownloadDialogProps {
   open: boolean;
@@ -37,13 +27,6 @@ export interface ResourceDownloadDialogProps {
   /** 调用入口已经选定的下载版本 */
   version: ResourceVersion | null;
 }
-
-const resolutions: { value: PngDownloadResolution; label: string; maxEdge: number }[] = [
-  { value: "4k", label: "4K", maxEdge: 4096 },
-  { value: "2k", label: "2K", maxEdge: 2048 },
-  { value: "1080p", label: "1080p", maxEdge: 1920 },
-  { value: "720p", label: "720p", maxEdge: 1280 },
-];
 
 export function ResourceDownloadDialog({
   open,
@@ -97,7 +80,6 @@ export function ResourceDownloadDialog({
   };
 
   const downloading = progress != null;
-  const resolutionLabel = resolutions.find((item) => item.value === resolution)?.label ?? "4K";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -108,92 +90,14 @@ export function ResourceDownloadDialog({
         </DialogHeader>
 
         <div className="space-y-4 px-6 py-5">
-          <section className="grid gap-2" aria-label="下载格式">
-            <DownloadOption
-              icon={Presentation}
-              title="PPT（内嵌字体）"
-              detail="字体写入 PPT，需使用支持内嵌字体的软件"
-              disabled={downloading}
-              progress={activeFormat === "pptx-embedded" ? progress : null}
-              onClick={() => void runDownload("pptx-embedded")}
-            />
-            <DownloadOption
-              icon={Presentation}
-              title="PPT（非内嵌字体）"
-              detail="文件更小，使用本机已安装的字体"
-              disabled={downloading}
-              progress={activeFormat === "pptx" ? progress : null}
-              onClick={() => void runDownload("pptx")}
-            />
-            <DownloadOption
-              icon={Archive}
-              title="压缩包（PPT + 字体包）"
-              detail="包含 PPT、可用字体文件和缺失字体清单"
-              disabled={downloading}
-              progress={activeFormat === "zip" ? progress : null}
-              onClick={() => void runDownload("zip")}
-            />
-
-            <div className="flex overflow-hidden rounded-md">
-              <Button
-                variant="outline"
-                className={cn(
-                  "relative h-auto min-h-[62px] flex-1 justify-start overflow-hidden rounded-r-none px-3 py-2.5 text-left",
-                  activeFormat === "png" && "border-primary/40 bg-primary/5",
-                )}
-                disabled={downloading}
-                onClick={() => void runDownload("png")}
-              >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                  <Image className="h-[18px] w-[18px]" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium">PNG（{resolutionLabel}）</span>
-                  <span className="block text-xs font-normal text-muted-foreground">
-                    {activeFormat === "png" && progress
-                      ? "下载中 · " + progress.label
-                      : "预览图，最长边不超过 " + resolutions.find((item) => item.value === resolution)?.maxEdge + " px"}
-                  </span>
-                </span>
-                {activeFormat === "png" ? (
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-                ) : (
-                  <Download className="h-4 w-4 shrink-0 text-muted-foreground" />
-                )}
-                {activeFormat === "png" && progress && <InlineProgressBar progress={progress} />}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    className="h-auto w-11 shrink-0 rounded-l-none border-l-0"
-                    disabled={downloading}
-                    aria-label="选择 PNG 清晰度"
-                    title="选择 PNG 清晰度"
-                  >
-                    <ChevronDown className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-52">
-                  <DropdownMenuLabel>PNG 清晰度</DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuRadioGroup
-                    value={resolution}
-                    onValueChange={(value) => setResolution(value as PngDownloadResolution)}
-                  >
-                    {resolutions.map((item) => (
-                      <DropdownMenuRadioItem key={item.value} value={item.value}>
-                        <span>{item.label}</span>
-                        <span className="ml-auto text-xs text-muted-foreground">最长边 {item.maxEdge} px</span>
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </section>
-
+          <ResourceDownloadFormatOptions
+            disabled={downloading}
+            activeFormat={activeFormat}
+            progress={progress}
+            resolution={resolution}
+            onResolutionChange={setResolution}
+            onSelect={(format) => void runDownload(format)}
+          />
         </div>
 
         <DialogFooter className="border-t bg-muted/20 px-6 py-3">
@@ -203,66 +107,5 @@ export function ResourceDownloadDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function DownloadOption({
-  icon,
-  title,
-  detail,
-  disabled,
-  progress,
-  onClick,
-}: {
-  icon: React.ElementType<{ className?: string }>;
-  title: string;
-  detail: string;
-  disabled: boolean;
-  progress?: DownloadProgressState | null;
-  onClick: () => void;
-}) {
-  const Icon = icon;
-  return (
-    <Button
-      variant="outline"
-      className={cn(
-        "relative h-auto min-h-[62px] justify-start overflow-hidden px-3 py-2.5 text-left",
-        progress && "border-primary/40 bg-primary/5",
-      )}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-        <Icon className="h-[18px] w-[18px]" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="block text-xs font-normal text-muted-foreground">
-          {progress ? "下载中 · " + progress.label : detail}
-        </span>
-      </span>
-      {progress ? (
-        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
-      ) : (
-        <Download className="h-4 w-4 shrink-0 text-muted-foreground" />
-      )}
-      {progress && <InlineProgressBar progress={progress} />}
-    </Button>
-  );
-}
-
-function InlineProgressBar({ progress }: { progress: DownloadProgressState }) {
-  return (
-    <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-primary/10">
-      <span
-        className={cn(
-          "block h-full bg-primary transition-[width] duration-300",
-          progress.percent == null && "animate-pulse",
-        )}
-        style={{
-          width: progress.percent == null ? "36%" : String(Math.min(100, progress.percent)) + "%",
-        }}
-      />
-    </span>
   );
 }
