@@ -9,30 +9,50 @@ import json
 import logging
 import re
 import sqlite3
-import threading
+import time
+import uuid
+import weakref
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, UnidentifiedImageError
 
+from app.config import settings
+from app.core.oss import StorageConfigurationError, StorageUnavailableError, is_oss_ref
+from app.core.oss import storage as oss_storage
 from app.core.permissions import can_manage_resource
 from app.core.task_events import append_task_event
-from app.db import get_db, now_iso
+from app.db import get_db, get_write_db, now_iso, release_db
 from app.services.files import _resource_file_abs, materialization_scope
 from app.services.model_connections import (
+    ModelCallCancelled,
     ModelConnectionError,
-    call_chat_completion,
+    call_chat_completion_async,
     connection_credentials,
     default_connection_row,
 )
 from app.services.resources import _resource_row, _version_row
 from app.services.tagging import entity_tag_names, parse_tag_names, set_entity_tags, validate_tag_names
-from app.services.tasks.runtime import _heavy_executor, _pending_task_futures, _task_cancel_flags
+from app.services.tasks.runtime import _ai_tagging_executor
 
 logger = logging.getLogger(__name__)
 
-_AI_TAGGING_SEMAPHORE = asyncio.Semaphore(2)
 _MODEL_RESPONSE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.IGNORECASE | re.DOTALL)
+_AI_QUEUE_WAKEUPS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_AI_QUEUE_POLL_SECONDS = 0.5
+_TASK_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+# One 32px visual token covers 1024 pixels for the current Qwen vision
+# families. A 16:9 slide at 2200px needs about 2.7k image tokens; 1568px is
+# still comfortably readable for tag classification and cuts that roughly in
+# half. The OSS preview is produced by image processing so the server no
+# longer downloads and decodes the full 4K PNG stored for normal previews.
+_AI_IMAGE_MAX_EDGE = 1568
+_AI_IMAGE_QUALITY = 86
+
+
+class TaggingConflictError(RuntimeError):
+    """The tags changed since the task captured its baseline."""
 
 
 def _safe_json(value: Any) -> str:
@@ -44,6 +64,7 @@ def _task_update(
     task_id: int,
     owner_id: int,
     *,
+    lease_token: str,
     status: str | None = None,
     message: str | None = None,
     progress: int | None = None,
@@ -51,7 +72,8 @@ def _task_update(
     result_data: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     error_message: str | None = None,
-) -> None:
+) -> bool:
+    """Update one claimed task; lost leases and cancellations cannot be overwritten."""
     fields = ["updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"]
     values: list[Any] = []
     if status is not None:
@@ -75,10 +97,22 @@ def _task_update(
     if error_message is not None:
         fields.append("error_message = ?")
         values.append(error_message)
-    if status in {"completed", "failed", "cancelled"}:
+    if status in _TASK_TERMINAL_STATUSES:
         fields.append("completed_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime')")
-    values.append(task_id)
-    db.execute(f"UPDATE tasks SET {', '.join(fields)} WHERE id = ?", values)
+        fields.append("lease_token = NULL")
+        fields.append("lease_until = NULL")
+    values.extend([task_id, lease_token, owner_id])
+    cursor = db.execute(
+        f"UPDATE tasks SET {', '.join(fields)} "
+        "WHERE id = ? AND lease_token = ? AND owner_id = ? AND status = 'processing'",
+        values,
+    )
+    if cursor.rowcount != 1:
+        # A cancellation/admin delete or another worker's reclaim won the race.
+        # Never append an event for a write that did not happen.
+        if db.in_transaction:
+            db.rollback()
+        return False
     payload: dict[str, Any] = {"type": "ai_tagging_progress", "task_id": task_id}
     if status is not None:
         payload["status"] = status
@@ -90,14 +124,15 @@ def _task_update(
         payload["total"] = total
     append_task_event(db, owner_id, payload)
     db.commit()
+    return True
 
 
-def _image_data_url(image: Image.Image, *, max_edge: int = 2200) -> str:
+def _image_data_url(image: Image.Image, *, max_edge: int = _AI_IMAGE_MAX_EDGE) -> str:
     image = image.convert("RGB")
     if max(image.size) > max_edge:
         image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
     output = io.BytesIO()
-    image.save(output, format="JPEG", quality=86, optimize=True)
+    image.save(output, format="JPEG", quality=_AI_IMAGE_QUALITY, optimize=True)
     return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
@@ -107,6 +142,21 @@ def _load_image(path: Path) -> Image.Image:
             image.load()
             return image.convert("RGB")
     except (FileNotFoundError, OSError, UnidentifiedImageError) as exc:
+        raise ModelConnectionError("素材预览图不可用，请先确认该页面有有效预览图") from exc
+
+
+def _load_oss_preview(ref: str, *, max_edge: int = _AI_IMAGE_MAX_EDGE) -> Image.Image:
+    """Read an OSS-rendered JPEG preview instead of the full 4K PNG."""
+    process = (
+        f"image/resize,m_lfit,w_{max_edge},h_{max_edge}"
+        f"/quality,q_90/format,jpg"
+    )
+    content = oss_storage.read_bytes(ref, process=process)
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            image.load()
+            return image.convert("RGB")
+    except (OSError, UnidentifiedImageError) as exc:
         raise ModelConnectionError("素材预览图不可用，请先确认该页面有有效预览图") from exc
 
 
@@ -128,18 +178,44 @@ def _tag_prompt(db: sqlite3.Connection, *, context: str) -> str:
     )
 
 
-def _parse_model_tags(content: str, allowed: set[str]) -> list[str]:
-    candidate = content.strip()
-    fenced = _MODEL_RESPONSE_RE.search(candidate)
+def _extract_model_json(content: str) -> Any:
+    """Accept a fenced object, a leading <think> block, or prose around JSON."""
+    cleaned = _THINK_BLOCK_RE.sub("", content).strip()
+    candidates = [cleaned]
+    fenced = _MODEL_RESPONSE_RE.search(cleaned)
     if fenced:
-        candidate = fenced.group(1).strip()
-    try:
-        data = json.loads(candidate)
-    except (TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise ModelConnectionError("模型返回的标签结果不是有效 JSON") from exc
+        candidates.insert(0, fenced.group(1).strip())
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except (TypeError, ValueError):
+            pass
+    decoder = json.JSONDecoder()
+    fallback: Any = None
+    for candidate in candidates:
+        for index, char in enumerate(candidate):
+            if char not in "[{":
+                continue
+            try:
+                value, _ = decoder.raw_decode(candidate, index)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict) and "tags" in value:
+                return value
+            if isinstance(value, list):
+                return value
+            if fallback is None:
+                fallback = value
+    if fallback is not None:
+        return fallback
+    raise ModelConnectionError("模型标注结果不是有效 JSON")
+
+
+def _parse_model_tags(content: str, allowed: set[str]) -> list[str]:
+    data = _extract_model_json(content)
     raw = data.get("tags") if isinstance(data, dict) else data
     if not isinstance(raw, list):
-        raise ModelConnectionError("模型返回中缺少 tags 数组")
+        raise ModelConnectionError("模型标注结果缺少 tags 数组")
     result: list[str] = []
     for item in raw:
         if not isinstance(item, str):
@@ -160,89 +236,414 @@ def _resource_input(db: sqlite3.Connection, resource_id: int, version_id: int | 
     ).fetchone()
     if version is None or not version["png_path"]:
         raise ModelConnectionError("素材当前版本没有预览图")
-    path = _resource_file_abs(version["png_path"])
-    if path is None or not path.exists():
-        raise ModelConnectionError("素材预览图不存在")
-    return _load_image(path), str(row["name"]), entity_tag_names(
+    stored_path = version["png_path"]
+    image: Image.Image | None = None
+    if is_oss_ref(stored_path):
+        try:
+            image = _load_oss_preview(stored_path)
+        except (StorageConfigurationError, StorageUnavailableError):
+            raise
+        except Exception:
+            # Older OSS buckets may not have image processing enabled. Keep
+            # the original local representation as a compatible fallback.
+            logger.warning(
+                "AI 标注读取 OSS 缩略预览失败，回退下载原图: %s",
+                stored_path,
+                exc_info=True,
+            )
+    if image is None:
+        path = _resource_file_abs(stored_path)
+        if path is None or not path.exists():
+            raise ModelConnectionError("素材预览图不存在")
+        image = _load_image(path)
+    return image, str(row["name"]), entity_tag_names(
         db, relation_table="resource_tags", entity_column="resource_id", entity_id=resource_id, fallback=row["tags"] or ""
     )
 
 
-def _execute_tagging_task(task_id: int) -> None:
-    db = get_db()
-    cancel_event = _task_cancel_flags.get(task_id)
+def _release_ai_lease(
+    db: sqlite3.Connection,
+    task_id: int,
+    lease_token: str,
+) -> bool:
+    """Requeue a worker-interrupted task, or just clear its stale lease."""
+    cursor = db.execute(
+        "UPDATE tasks SET status = 'pending', message = '等待智能标注…', progress = 0, "
+        "total = 1, error_message = NULL, result_data = NULL, completed_at = NULL, "
+        "lease_token = NULL, lease_until = NULL, "
+        "updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime') "
+        "WHERE id = ? AND lease_token = ? AND status = 'processing'",
+        (task_id, lease_token),
+    )
+    if cursor.rowcount == 1:
+        db.commit()
+        return True
+    # The task may have been cancelled while this worker was exiting.  Clear
+    # the old lease only if it is still ours; never touch a new owner's lease.
+    cursor = db.execute(
+        "UPDATE tasks SET lease_token = NULL, lease_until = NULL, "
+        "updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime') "
+        "WHERE id = ? AND lease_token = ? AND status IN ('pending','completed','failed','cancelled')",
+        (task_id, lease_token),
+    )
+    if cursor.rowcount == 1:
+        db.commit()
+        return True
+    if db.in_transaction:
+        db.rollback()
+    return False
+
+
+def claim_next_tagging_task(
+    db: sqlite3.Connection,
+    *,
+    now: float | None = None,
+    lease_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    """Atomically claim one pending or lease-expired AI task for this worker."""
+    now_ts = time.time() if now is None else float(now)
+    ttl = max(10.0, float(lease_seconds if lease_seconds is not None else settings.ai_tagging_lease_seconds))
+    eligible = (
+        "(status = 'pending' OR (status = 'processing' AND "
+        "(lease_until IS NULL OR lease_until <= ?)))"
+    )
+    probe = db.execute(
+        "SELECT id FROM tasks WHERE task_type = 'ai_tagging' AND " + eligible
+        + " ORDER BY id LIMIT 1",
+        (now_ts,),
+    ).fetchone()
+    if probe is None:
+        return None
+    db.execute("BEGIN IMMEDIATE")
     try:
-        row = db.execute("SELECT * FROM tasks WHERE id = ? AND task_type = 'ai_tagging'", (task_id,)).fetchone()
+        row = db.execute(
+            "SELECT id, owner_id, params FROM tasks WHERE task_type = 'ai_tagging' AND "
+            + eligible
+            + " ORDER BY id LIMIT 1",
+            (now_ts,),
+        ).fetchone()
         if row is None:
-            return
-        params = json.loads(row["params"] or "{}")
-        owner_id = int(row["owner_id"])
-        if cancel_event and cancel_event.is_set():
-            _task_update(db, task_id, owner_id, status="cancelled", message="任务已取消")
-            return
-        _task_update(db, task_id, owner_id, status="processing", message="正在准备图片…", progress=0, total=1)
-        connection = db.execute("SELECT * FROM model_connections WHERE id = ?", (params["connection_id"],)).fetchone()
+            db.rollback()
+            return None
+        lease_token = f"ai-{uuid.uuid4().hex}"
+        cursor = db.execute(
+            "UPDATE tasks SET status = 'processing', lease_token = ?, lease_until = ?, "
+            "message = '正在准备图片…', progress = 0, total = 1, error_message = NULL, "
+            "result_data = NULL, completed_at = NULL, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime') "
+            "WHERE id = ? AND task_type = 'ai_tagging' AND " + eligible,
+            (lease_token, now_ts + ttl, int(row["id"]), now_ts),
+        )
+        if cursor.rowcount != 1:
+            db.rollback()
+            return None
+        db.commit()
+        return {
+            "task_id": int(row["id"]),
+            "owner_id": int(row["owner_id"]),
+            "params": row["params"],
+            "lease_token": lease_token,
+        }
+    except Exception:
+        if db.in_transaction:
+            db.rollback()
+        raise
+
+
+def _claim_next_for_worker() -> dict[str, Any] | None:
+    db = get_write_db()
+    try:
+        return claim_next_tagging_task(db)
+    finally:
+        release_db(db, readonly=False)
+
+
+def _prepare_tagging_payload(
+    task_id: int,
+    lease_token: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Load and encode one image outside the event loop."""
+    db = get_db()
+    try:
+        current = db.execute(
+            "SELECT status, lease_token FROM tasks WHERE id = ? AND task_type = 'ai_tagging'",
+            (task_id,),
+        ).fetchone()
+        if (
+            current is None
+            or str(current["status"]) != "processing"
+            or str(current["lease_token"] or "") != lease_token
+        ):
+            raise ModelCallCancelled("任务已取消或租约已失效")
+        connection = db.execute(
+            "SELECT * FROM model_connections WHERE id = ?", (params["connection_id"],)
+        ).fetchone()
         if connection is None:
             raise ModelConnectionError("模型连接已被删除")
         base_url, api_key, model = connection_credentials(connection)
         with materialization_scope():
-            image, context, existing_tags = _resource_input(db, int(params["target_id"]), params.get("version_id"))
-            prompt = _tag_prompt(db, context=context)
-            allowed = {str(item["name"]) for item in db.execute("SELECT name FROM tags").fetchall()}
-            _task_update(db, task_id, owner_id, message="正在请求视觉模型…", progress=0, total=1)
-            current = db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            if (cancel_event and cancel_event.is_set()) or (current and current["status"] == "cancelled"):
-                if current and current["status"] != "cancelled":
-                    _task_update(db, task_id, owner_id, status="cancelled", message="任务已取消")
-                return
-            content = call_chat_completion(
-                base_url,
-                api_key,
-                model,
-                _image_data_url(image),
-                prompt,
-                disable_thinking=bool(connection["disable_thinking"]),
+            image, context, existing_tags = _resource_input(
+                db, int(params["target_id"]), params.get("version_id")
             )
-            current = db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            if (cancel_event and cancel_event.is_set()) or (current and current["status"] == "cancelled"):
-                if current and current["status"] != "cancelled":
-                    _task_update(db, task_id, owner_id, status="cancelled", message="任务已取消")
-                return
-            suggestions = _parse_model_tags(content, allowed)
-        result = {
-            "target_type": "resource",
-            "target_id": int(params["target_id"]),
+            prompt = _tag_prompt(db, context=context)
+            allowed = {
+                str(item["name"])
+                for item in db.execute("SELECT name FROM tags").fetchall()
+            }
+            image_data_url = _image_data_url(image)
+        return {
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+            "image_data_url": image_data_url,
+            "prompt": prompt,
+            "allowed": allowed,
+            "existing_tags": existing_tags,
             "connection_id": int(connection["id"]),
             "connection_name": str(connection["name"]),
-            "model": model,
-            "suggested_tags": suggestions,
-            "existing_tags": existing_tags,
-            "tags_applied": False,
+            "disable_thinking": bool(connection["disable_thinking"]),
         }
-        _task_update(db, task_id, owner_id, status="completed", message="已生成标签建议", progress=1, total=1, result_data=result)
-    except ModelConnectionError as exc:
-        row = db.execute("SELECT owner_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if row:
-            _task_update(db, task_id, int(row["owner_id"]), status="failed", message="智能标注失败", error_message=str(exc))
-    except Exception:
-        logger.exception("AI tagging task failed: %s", task_id)
-        row = db.execute("SELECT owner_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if row:
-            _task_update(db, task_id, int(row["owner_id"]), status="failed", message="智能标注失败", error_message="智能标注失败，请稍后重试")
     finally:
-        _task_cancel_flags.pop(task_id, None)
-        _pending_task_futures.pop(task_id, None)
         db.close()
 
 
-def schedule_tagging_task(task_id: int) -> None:
-    async def run() -> None:
-        async with _AI_TAGGING_SEMAPHORE:
-            await asyncio.get_running_loop().run_in_executor(_heavy_executor, _execute_tagging_task, task_id)
+async def _monitor_ai_lease(
+    db: sqlite3.Connection,
+    task_id: int,
+    lease_token: str,
+    abort_event: asyncio.Event,
+) -> None:
+    """Poll cancellation and keep the lease alive while the model is working."""
+    ttl = max(10.0, float(settings.ai_tagging_lease_seconds))
+    heartbeat_every = max(1.0, ttl / 3)
+    now_mono = time.monotonic()
+    next_heartbeat = now_mono + heartbeat_every
+    lease_deadline = now_mono + ttl
+    while not abort_event.is_set():
+        try:
+            await asyncio.wait_for(abort_event.wait(), timeout=0.5)
+            return
+        except asyncio.TimeoutError:
+            pass
+        if time.monotonic() > lease_deadline:
+            abort_event.set()
+            return
+        try:
+            row = db.execute(
+                "SELECT status, lease_token FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+        except sqlite3.Error:
+            if db.in_transaction:
+                db.rollback()
+            logger.warning("读取 AI 标注任务租约失败: task=%s", task_id, exc_info=True)
+            continue
+        if (
+            row is None
+            or str(row["status"]) != "processing"
+            or str(row["lease_token"] or "") != lease_token
+        ):
+            # Cancelled/deleted, or another worker rightly reclaimed an
+            # expired lease after our heartbeat was lost.
+            abort_event.set()
+            return
+        if time.monotonic() < next_heartbeat:
+            continue
+        try:
+            cursor = db.execute(
+                "UPDATE tasks SET lease_until = ?, "
+                "updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime') "
+                "WHERE id = ? AND lease_token = ? AND status = 'processing'",
+                (time.time() + ttl, task_id, lease_token),
+            )
+            if cursor.rowcount != 1:
+                if db.in_transaction:
+                    db.rollback()
+                abort_event.set()
+                return
+            db.commit()
+        except sqlite3.Error:
+            if db.in_transaction:
+                db.rollback()
+            logger.warning("AI 标注任务租约续期失败: task=%s", task_id, exc_info=True)
+            continue
+        now_mono = time.monotonic()
+        lease_deadline = now_mono + ttl
+        next_heartbeat = now_mono + heartbeat_every
 
-    future = asyncio.ensure_future(run())
-    future.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
-    _pending_task_futures[task_id] = future
+
+async def _run_claimed_tagging_task(claim: dict[str, Any]) -> None:
+    task_id = int(claim["task_id"])
+    owner_id = int(claim["owner_id"])
+    lease_token = str(claim["lease_token"])
+    db = get_db()
+    abort_event = asyncio.Event()
+    monitor = asyncio.create_task(
+        _monitor_ai_lease(db, task_id, lease_token, abort_event),
+        name=f"ai-tagging-lease-{task_id}",
+    )
+    try:
+        params = json.loads(claim["params"] or "{}")
+        prepared = await asyncio.get_running_loop().run_in_executor(
+            _ai_tagging_executor,
+            _prepare_tagging_payload,
+            task_id,
+            lease_token,
+            params,
+        )
+        if abort_event.is_set():
+            return
+        if not _task_update(
+            db,
+            task_id,
+            owner_id,
+            lease_token=lease_token,
+            message="正在请求视觉模型…",
+            progress=0,
+            total=1,
+        ):
+            return
+        deadline = time.monotonic() + max(
+            1.0, float(settings.ai_tagging_deadline_seconds)
+        )
+        content = await call_chat_completion_async(
+            prepared["base_url"],
+            prepared["api_key"],
+            prepared["model"],
+            prepared["image_data_url"],
+            prepared["prompt"],
+            disable_thinking=prepared["disable_thinking"],
+            timeout_seconds=max(300.0, float(settings.ai_tagging_timeout_seconds)),
+            deadline=deadline,
+            cancel_event=abort_event,
+        )
+        if abort_event.is_set():
+            return
+        suggestions = _parse_model_tags(content, prepared["allowed"])
+        result = {
+            "target_type": "resource",
+            "target_id": int(params["target_id"]),
+            "connection_id": prepared["connection_id"],
+            "connection_name": prepared["connection_name"],
+            "model": prepared["model"],
+            "suggested_tags": suggestions,
+            "existing_tags": prepared["existing_tags"],
+            "tags_applied": False,
+        }
+        _task_update(
+            db,
+            task_id,
+            owner_id,
+            lease_token=lease_token,
+            status="completed",
+            message="已生成标签建议",
+            progress=1,
+            total=1,
+            result_data=result,
+        )
+    except ModelCallCancelled:
+        return
+    except ModelConnectionError as exc:
+        if not abort_event.is_set():
+            _task_update(
+                db,
+                task_id,
+                owner_id,
+                lease_token=lease_token,
+                status="failed",
+                message="智能标注失败",
+                error_message=str(exc),
+            )
+    except asyncio.CancelledError:
+        # Worker shutdown: the finally block puts the task back into pending
+        # with its lease cleared so a surviving/successor worker can claim it.
+        raise
+    except Exception:
+        logger.exception("AI tagging task failed: %s", task_id)
+        if not abort_event.is_set():
+            _task_update(
+                db,
+                task_id,
+                owner_id,
+                lease_token=lease_token,
+                status="failed",
+                message="智能标注失败",
+                error_message="智能标注失败，请稍后重试",
+            )
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+        try:
+            try:
+                _release_ai_lease(db, task_id, lease_token)
+            except Exception:
+                # The lease will expire and be reclaimed; shutdown must not
+                # replace the task's CancelledError with a cleanup error.
+                logger.exception("释放 AI 标注任务租约失败: task=%s", task_id)
+        finally:
+            db.close()
+
+
+def schedule_tagging_task(task_id: int) -> None:
+    """Wake the local queue; the durable pending row is the source of truth."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    event = _AI_QUEUE_WAKEUPS.get(loop)
+    if event is not None:
+        event.set()
+
+
+async def ai_tagging_queue_loop() -> None:
+    """Per-worker dispatcher: durable DB claims + lease renewal/reclaim."""
+    loop = asyncio.get_running_loop()
+    wakeup = asyncio.Event()
+    _AI_QUEUE_WAKEUPS[loop] = wakeup
+    running: set[asyncio.Task[Any]] = set()
+
+    def _done(task: asyncio.Task[Any]) -> None:
+        running.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.error(
+                    "AI tagging worker task failed",
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+        wakeup.set()
+
+    try:
+        while True:
+            try:
+                concurrency = max(1, int(settings.ai_tagging_concurrency))
+                while len(running) < concurrency:
+                    claim = await asyncio.to_thread(_claim_next_for_worker)
+                    if claim is None:
+                        break
+                    task = asyncio.create_task(
+                        _run_claimed_tagging_task(claim),
+                        name=f"ai-tagging-{claim['task_id']}",
+                    )
+                    running.add(task)
+                    task.add_done_callback(_done)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("AI tagging queue claim failed")
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=_AI_QUEUE_POLL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+            wakeup.clear()
+    finally:
+        _AI_QUEUE_WAKEUPS.pop(loop, None)
+        for task in list(running):
+            task.cancel()
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
 
 
 def validate_resource_for_start(
@@ -274,13 +675,11 @@ def _insert_tagging_task(
         "model": str(connection["model"]),
         "owner_id": int(user["id"]),
     }
-    db.execute(
+    cursor = db.execute(
         "INSERT INTO tasks (task_type, status, owner_id, params, progress, total, message) VALUES ('ai_tagging', 'pending', ?, ?, 0, 1, '等待智能标注…')",
         (int(user["id"]), _safe_json(params)),
     )
-    task_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
-    _task_cancel_flags[task_id] = threading.Event()
-    return task_id
+    return int(cursor.lastrowid)
 
 
 def create_tagging_task(db: sqlite3.Connection, user: sqlite3.Row, resource_id: int, version_id: int | None = None) -> int:
@@ -348,17 +747,51 @@ def apply_tagging_result(
         if tag in suggestions and tag in current_definitions
     ]
     relation_table, entity_column, cache_table = "resource_tags", "resource_id", "resources"
-    existing = entity_tag_names(db, relation_table=relation_table, entity_column=entity_column, entity_id=target_id)
-    if final_tags is None:
-        merged = list(dict.fromkeys([*existing, *selected]))
-    else:
-        merged = validate_tag_names(final_tags)
-        unknown = [tag for tag in merged if tag not in current_definitions]
-        if unknown:
-            raise ValueError(f"标签定义不存在：{'、'.join(unknown[:5])}")
-        selected = [tag for tag in selected if tag in merged]
-    set_entity_tags(db, relation_table=relation_table, entity_column=entity_column, entity_id=target_id, names=merged, cache_table=cache_table, created_by=int(user["id"]))
-    result.update({"tags_applied": True, "applied_tags": selected, "final_tags": merged})
-    db.execute("UPDATE tasks SET result_data = ?, updated_at = ? WHERE id = ?", (_safe_json(result), now_iso(), task_id))
-    db.commit()
-    return {"tags": merged, "applied_tags": selected}
+    owns_transaction = not db.in_transaction
+    if owns_transaction:
+        # Serialize the baseline check and the replacement.  Without this an
+        # editor can add a tag between our SELECT and DELETE, only for this
+        # confirmation to remove it again.
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        existing = entity_tag_names(
+            db, relation_table=relation_table, entity_column=entity_column, entity_id=target_id
+        )
+        if final_tags is not None and "existing_tags" in result and result.get("existing_tags") is not None:
+            raw_baseline = result.get("existing_tags")
+            baseline = [
+                item for item in raw_baseline
+                if isinstance(item, str) and item.strip()
+            ] if isinstance(raw_baseline, list) else None
+            if baseline is not None and [item.strip() for item in baseline] != existing:
+                raise TaggingConflictError(
+                    "标签已在识别期间发生变化，请重新识别或仅提交本次新增的建议标签"
+                )
+        if final_tags is None:
+            merged = list(dict.fromkeys([*existing, *selected]))
+        else:
+            merged = validate_tag_names(final_tags)
+            unknown = [tag for tag in merged if tag not in current_definitions]
+            if unknown:
+                raise ValueError(f"标签定义不存在：{'、'.join(unknown[:5])}")
+            selected = [tag for tag in selected if tag in merged]
+        set_entity_tags(
+            db,
+            relation_table=relation_table,
+            entity_column=entity_column,
+            entity_id=target_id,
+            names=merged,
+            cache_table=cache_table,
+            created_by=int(user["id"]),
+        )
+        result.update({"tags_applied": True, "applied_tags": selected, "final_tags": merged})
+        db.execute(
+            "UPDATE tasks SET result_data = ?, updated_at = ? WHERE id = ?",
+            (_safe_json(result), now_iso(), task_id),
+        )
+        db.commit()
+        return {"tags": merged, "applied_tags": selected}
+    except Exception:
+        if owns_transaction and db.in_transaction:
+            db.rollback()
+        raise

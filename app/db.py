@@ -18,7 +18,7 @@ from app.config import (
 from app.core.bootstrap import prepare_initial_admin
 from app.core.fonts import normalize_font_name
 
-DB_SCHEMA_VERSION = 37
+DB_SCHEMA_VERSION = 38
 
 
 def is_sqlite_busy_error(exc: BaseException) -> bool:
@@ -811,7 +811,9 @@ def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now','localtime')),
                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now','localtime')),
                 completed_at TEXT,
-                archived_at TEXT
+                archived_at TEXT,
+                lease_token TEXT,
+                lease_until REAL
             );
 
             CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_id);
@@ -962,6 +964,14 @@ def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
     task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
     if "archived_at" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT")
+    if "lease_token" not in task_columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN lease_token TEXT")
+    if "lease_until" not in task_columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN lease_until REAL")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_ai_claim "
+        "ON tasks(task_type, status, lease_until, id)"
+    )
     show_columns = {row["name"] for row in db.execute("PRAGMA table_info(shows)")}
     if "standard_sort_order" not in show_columns:
         db.execute("ALTER TABLE shows ADD COLUMN standard_sort_order INTEGER NOT NULL DEFAULT 0")
@@ -1114,6 +1124,25 @@ def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
         db.execute(
             "ALTER TABLE model_connections ADD COLUMN disable_thinking INTEGER NOT NULL DEFAULT 0"
         )
+    if schema_version < 38:
+        # One-time default for existing Alibaba Bailian vision connections.
+        # These model series default to thinking mode upstream, which wastes
+        # the tagging budget before any JSON is produced.  A later explicit
+        # PATCH is never touched again (this block only runs once per schema).
+        from app.services.model_connections import should_disable_thinking_by_default
+
+        for row in db.execute(
+            "SELECT id, base_url, model FROM model_connections "
+            "WHERE disable_thinking = 0"
+        ).fetchall():
+            if should_disable_thinking_by_default(
+                str(row["base_url"] or ""), str(row["model"] or "")
+            ):
+                db.execute(
+                    "UPDATE model_connections SET disable_thinking = 1, updated_at = ? "
+                    "WHERE id = ? AND disable_thinking = 0",
+                    (now_iso(), int(row["id"])),
+                )
 
 
     # Version 13 adds a Unicode-aware login key. Move every row through a
@@ -1738,17 +1767,33 @@ def _recover_interrupted_tasks(db: sqlite3.Connection) -> None:
             str(row["name"])
             for row in db.execute("PRAGMA table_info(tasks)").fetchall()
         }
-        if "completed_at" in task_columns:
+        # AI tasks are durable queue entries. A full service restart (the only
+        # path that enters this block, thanks to the shared boot id) requeues
+        # them instead of failing user work. Single-worker crashes are handled
+        # by lease expiry + the queue loop in the still-running siblings.
+        ai_reset_values = {
+            "status": "'pending'",
+            "message": "'等待智能标注…'",
+            "progress": "0",
+            "total": "1",
+            "error_message": "NULL",
+            "result_data": "NULL",
+            "completed_at": "NULL",
+            "lease_token": "NULL",
+            "lease_until": "NULL",
+            "updated_at": "?",
+        }
+        ai_reset_fields = [
+            f"{column}={expression}"
+            for column, expression in ai_reset_values.items()
+            if column in task_columns
+        ]
+        ai_reset_params = [now] if "updated_at" in task_columns else []
+        if ai_reset_fields:
             db.execute(
-                "UPDATE tasks SET status='failed', error_message='服务重启，任务中断', message='智能标注任务已中断', completed_at=?, updated_at=? "
-                "WHERE task_type='ai_tagging' AND status IN ('pending','processing')",
-                (now, now),
-            )
-        else:
-            db.execute(
-                "UPDATE tasks SET status='failed', error_message='服务重启，任务中断', message='智能标注任务已中断', updated_at=? "
-                "WHERE task_type='ai_tagging' AND status IN ('pending','processing')",
-                (now,),
+                "UPDATE tasks SET " + ", ".join(ai_reset_fields)
+                + " WHERE task_type='ai_tagging' AND status IN ('pending','processing')",
+                ai_reset_params,
             )
         if "completed_at" in task_columns:
             db.execute(
@@ -1880,7 +1925,8 @@ def _recover_interrupted_tasks(db: sqlite3.Connection) -> None:
         db.execute(
             "UPDATE tasks SET status='failed', error_message='服务重启，任务中断',"
             " updated_at=strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"
-            " WHERE status IN ('uploading','pending','processing')" + exclusion,
+            " WHERE task_type <> 'ai_tagging'"
+            " AND status IN ('uploading','pending','processing')" + exclusion,
             recovered_parent_ids,
         )
     db.commit()

@@ -345,6 +345,62 @@ class DatabaseUpgradeTests(unittest.TestCase):
         )
         self.assert_healthy()
 
+    def test_ai_queue_lease_schema_and_bailian_thinking_migration(self):
+        database.init_db()
+        task_columns = {
+            row["name"] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        self.assertIn("lease_token", task_columns)
+        self.assertIn("lease_until", task_columns)
+        self.assertIsNotNone(
+            self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_tasks_ai_claim'"
+            ).fetchone()
+        )
+        for connection_id, base_url, model, disable_thinking in (
+            (1, "https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "qwen3.6-plus", 0),
+            (2, "https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "qwen3-vl-plus", 0),
+            (3, "https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "qwen3.6-plus", 1),
+            (4, "https://api.openai.com/v1", "qwen3.6-plus", 0),
+            (5, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen4-max", 0),
+        ):
+            self.insert(
+                "model_connections",
+                id=connection_id,
+                name=f"upgrade-ai-{connection_id}",
+                base_url=base_url,
+                api_key_ciphertext="fixture-ciphertext",
+                model=model,
+                is_default=0,
+                disable_thinking=disable_thinking,
+                created_by=1,
+                created_at=STAMP,
+                updated_at=STAMP,
+            )
+        self.db.execute("PRAGMA user_version = 37")
+        self.db.commit()
+
+        database.init_db()
+
+        migrated = {
+            int(row["id"]): int(row["disable_thinking"])
+            for row in self.db.execute("SELECT id, disable_thinking FROM model_connections").fetchall()
+        }
+        self.assertEqual(migrated, {1: 1, 2: 0, 3: 1, 4: 0, 5: 1})
+
+        # A deliberate later opt-in to thinking mode must survive:
+        # the provider default migration is strictly one-time (schema < 38).
+        self.db.execute("UPDATE model_connections SET disable_thinking = 0 WHERE id = 1")
+        self.db.commit()
+        database.init_db()
+        self.assertEqual(
+            self.db.execute(
+                "SELECT disable_thinking FROM model_connections WHERE id = 1"
+            ).fetchone()[0],
+            0,
+        )
+        self.assert_healthy()
+
     def test_failure_after_real_backfill_rolls_back_legacy_data_and_can_retry(self):
         before = self.snapshot()
         original = database._migrate_normalized_user_tags

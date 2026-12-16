@@ -11,6 +11,7 @@ from pydantic import Field
 from app.core.permissions import require_user
 from app.routers.dependencies import ApiPayload, db_dep
 from app.services.ai_tagging import (
+    TaggingConflictError,
     apply_tagging_result,
     create_tagging_task,
     create_tagging_tasks,
@@ -36,6 +37,8 @@ def _start_error(exc: Exception) -> HTTPException:
         return HTTPException(403, str(exc))
     if isinstance(exc, ModelConnectionError):
         return HTTPException(400, str(exc))
+    if isinstance(exc, TaggingConflictError):
+        return HTTPException(409, str(exc))
     if isinstance(exc, LookupError):
         return HTTPException(404, str(exc))
     if isinstance(exc, ValueError):

@@ -69,6 +69,72 @@ class TaskRecoveryTests(unittest.TestCase):
         with patch.dict(os.environ, {"SLIDEFLOW_BOOT_ID": self.id()}, clear=False):
             _recover_interrupted_tasks(self.db)
 
+    def add_ai_queue_columns(self) -> None:
+        columns = {
+            row["name"] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        for column, definition in (
+            ("result_data", "TEXT"),
+            ("completed_at", "TEXT"),
+            ("lease_token", "TEXT"),
+            ("lease_until", "REAL"),
+        ):
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {definition}")
+        self.db.commit()
+
+    def test_ai_tasks_are_requeued_instead_of_failed_on_full_restart(self) -> None:
+        self.add_ai_queue_columns()
+        self.db.executemany(
+            "INSERT INTO tasks (id,task_type,status,params,lease_token,lease_until,result_data) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [
+                (101, "ai_tagging", "pending", '{"target_id":10}', None, None, None),
+                (102, "ai_tagging", "processing", '{"target_id":11}', "old-lease", 9999999999.0, '{"x":1}'),
+                (103, "ai_tagging", "completed", '{"target_id":12}', None, None, '{"suggested_tags":["A"]}'),
+                (104, "download", "pending", "{}", None, None, None),
+            ],
+        )
+        self.db.commit()
+
+        self.recover()
+
+        for task_id in (101, 102):
+            row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            self.assertEqual(row["status"], "pending")
+            self.assertEqual(row["message"], "等待智能标注…")
+            self.assertEqual((row["progress"], row["total"]), (0, 1))
+            self.assertIsNone(row["lease_token"])
+            self.assertIsNone(row["lease_until"])
+            self.assertIsNone(row["error_message"])
+            self.assertIsNone(row["result_data"])
+            self.assertIsNone(row["completed_at"])
+        completed = self.db.execute("SELECT * FROM tasks WHERE id=103").fetchone()
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["result_data"], '{"suggested_tags":["A"]}')
+        download = self.db.execute("SELECT * FROM tasks WHERE id=104").fetchone()
+        self.assertEqual(download["status"], "failed")
+        self.assertEqual(download["error_message"], "服务重启，任务中断")
+
+    def test_shared_boot_id_does_not_recover_sibling_workers_ai_task(self) -> None:
+        self.add_ai_queue_columns()
+        self.db.execute(
+            "INSERT INTO tasks (id,task_type,status,params) VALUES (201,'ai_tagging','pending','{}')"
+        )
+        self.recover()
+        self.db.execute(
+            "UPDATE tasks SET status='processing', lease_token='sibling', lease_until=9999999999.0, "
+            "result_data=NULL, completed_at=NULL WHERE id=201"
+        )
+        self.db.commit()
+
+        self.recover()
+
+        row = self.db.execute("SELECT * FROM tasks WHERE id=201").fetchone()
+        self.assertEqual(row["status"], "processing")
+        self.assertEqual(row["lease_token"], "sibling")
+        self.assertEqual(row["lease_until"], 9999999999.0)
+
     def test_active_child_repairs_stale_parent_snapshot(self) -> None:
         self.add_parent(1)
         self.add_child("active", 1, status="running")

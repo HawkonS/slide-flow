@@ -326,7 +326,7 @@ async def create_split_import_task(
             ppt_file, temp_dir, "source_",
             max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES,
             total_bytes=total_bytes,
-            stage_oss=True,
+            stage_oss=False,
         )
         total_bytes += source_size
         # Defer external-resource validation until the deck has been split so
@@ -338,7 +338,7 @@ async def create_split_import_task(
                 img, temp_dir, "img_",
                 max_bytes=RESOURCE_IMPORT_MAX_IMAGE_BYTES,
                 total_bytes=total_bytes,
-                stage_oss=True,
+                stage_oss=False,
             )
             total_bytes += image_size
             if total_bytes > RESOURCE_IMPORT_MAX_TOTAL_BYTES:
@@ -517,7 +517,7 @@ async def create_resource_import_task(
         db.commit()
         source_path, _ = await _save_resource_import_upload(
             ppt_file, temp_dir, "source_", max_bytes=RESOURCE_IMPORT_MAX_PPT_BYTES,
-            total_bytes=0, stage_oss=True,
+            total_bytes=0, stage_oss=False,
         )
         # Validate the package before placing it in the background queue. The
         # expensive conversion, font check and rendering still happen later.
@@ -639,6 +639,28 @@ def cancel_task(
         raise HTTPException(403, "仅运营管理员或系统管理员可取消任务")
     if row["status"] not in {"uploading", "pending", "processing"}:
         raise HTTPException(400, f"任务状态为 {row['status']}，无法取消")
+
+    if row["task_type"] == "ai_tagging":
+        # The database status is the cross-worker source of truth.  Clearing
+        # the lease makes an in-flight worker fail its next heartbeat, which
+        # cooperatively cancels the HTTP request; the conditional update also
+        # avoids overwriting a task that completed concurrently.
+        cursor = db.execute(
+            "UPDATE tasks SET status = 'cancelled', lease_token = NULL, lease_until = NULL,"
+            " updated_at = strftime('%Y-%m-%dT%H:%M:%S','now','localtime')"
+            " WHERE id = ? AND task_type = 'ai_tagging'"
+            " AND status IN ('pending', 'processing')",
+            (task_id,),
+        )
+        if cursor.rowcount != 1:
+            db.rollback()
+            current = db.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            current_status = current["status"] if current is not None else "missing"
+            raise HTTPException(409, f"任务状态已变为 {current_status}，无法取消")
+        db.commit()
+        return {"task_id": task_id, "status": "cancelled"}
 
     # Signal download generation cooperatively; its worker also observes the
     # durable cancelled status so requests routed to sibling workers take effect.
