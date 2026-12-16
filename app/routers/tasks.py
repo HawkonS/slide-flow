@@ -31,6 +31,7 @@ from app.services.files import (
     _compress_hd_image,
     _validate_ppt_upload,
 )
+from app.services.notifications import delete_task_notification_reads
 from app.services.resource_import.limits import (
     RESOURCE_IMPORT_MAX_IMAGE_BYTES,
     RESOURCE_IMPORT_MAX_IMAGES,
@@ -705,6 +706,7 @@ def bulk_delete_tasks(
         else:
             cancel_render_tasks_for_parent(db, task_id)
     cur = db.execute(f"DELETE FROM tasks WHERE id IN ({placeholders})", task_ids)
+    delete_task_notification_reads(db, task_ids)
     db.commit()
     for row in rows:
         if row["task_type"] != "download":
@@ -732,6 +734,7 @@ def delete_task(
     else:
         cancel_render_tasks_for_parent(db, task_id)
     db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    delete_task_notification_reads(db, [task_id])
     db.commit()
     _cleanup_task_temp(row)
     return {"ok": True}

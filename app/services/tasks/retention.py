@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from app.db import get_db
+from app.services.notifications import delete_orphan_task_notification_reads
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,9 @@ async def task_archive_loop() -> None:
                 archived = archive_old_tasks(db)
                 if archived:
                     logger.info("Archived %s terminal tasks", archived)
+                removed = delete_orphan_task_notification_reads(db)
+                if removed:
+                    logger.info("Removed %s orphaned notification read markers", removed)
         except Exception:
             logger.exception("Task archive loop failed")
         await asyncio.sleep(ARCHIVE_INTERVAL_SECONDS)

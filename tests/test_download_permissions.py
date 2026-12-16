@@ -79,6 +79,9 @@ class DownloadPermissionTests(unittest.TestCase):
             CREATE TABLE download_records (track_code TEXT, user_id INTEGER, show_id INTEGER,
                 download_type TEXT, client_ip TEXT, downloaded_at TEXT);
             CREATE TABLE fonts (family_name TEXT, aliases TEXT, file_path TEXT);
+            CREATE TABLE notification_reads (user_id INTEGER NOT NULL, source TEXT NOT NULL,
+                source_id INTEGER NOT NULL, read_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, source, source_id));
         ''')
         for resource_id, version, color in ((20, 1, 'red'), (20, 2, 'blue'), (21, 1, 'green')):
             stem = f'{resource_id}-v{version}'
@@ -114,6 +117,17 @@ class DownloadPermissionTests(unittest.TestCase):
         self.authenticate(4)
         task_id, _ = self.add_task()
         other_id, _ = self.add_task()
+        self.db.execute(
+            "INSERT INTO notification_reads (user_id, source, source_id, read_at) "
+            "VALUES (2, 'task', ?, '2026-01-01T00:00:00')",
+            (task_id,),
+        )
+        self.db.execute(
+            "INSERT INTO notification_reads (user_id, source, source_id, read_at) "
+            "VALUES (2, 'task', ?, '2026-01-01T00:00:00')",
+            (other_id,),
+        )
+        self.db.commit()
         active_output = download_tasks._output_path(task_id, "zip")
         other_output = download_tasks._output_path(other_id, "zip")
         active_output.write_bytes(b"generated")
@@ -128,6 +142,14 @@ class DownloadPermissionTests(unittest.TestCase):
             self.assertTrue(other_output.exists())
             self.assertIsNone(self.db.execute("SELECT id FROM tasks WHERE id = ?", (task_id,)).fetchone())
             self.assertIsNotNone(self.db.execute("SELECT id FROM tasks WHERE id = ?", (other_id,)).fetchone())
+            self.assertIsNone(self.db.execute(
+                "SELECT 1 FROM notification_reads WHERE source = 'task' AND source_id = ?",
+                (task_id,),
+            ).fetchone())
+            self.assertIsNotNone(self.db.execute(
+                "SELECT 1 FROM notification_reads WHERE source = 'task' AND source_id = ?",
+                (other_id,),
+            ).fetchone())
         finally:
             download_tasks._task_cancel_flags.pop(task_id, None)
 

@@ -421,3 +421,47 @@ def mark_all_task_notifications_read(db: sqlite3.Connection, user_id: int) -> in
     )
     db.commit()
     return int(cursor.rowcount or 0)
+
+
+def delete_task_notification_reads(
+    db: sqlite3.Connection, task_ids: list[int]
+) -> int:
+    """Delete read markers for tasks that are being removed.
+
+    The caller owns the transaction so the markers disappear atomically with
+    their task rows.  Markers for other notification sources are left alone.
+    """
+    ids = sorted({int(task_id) for task_id in task_ids if int(task_id) > 0})
+    if not ids:
+        return 0
+    removed = 0
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor = db.execute(
+            f"DELETE FROM notification_reads "
+            f"WHERE source = 'task' AND source_id IN ({placeholders})",
+            chunk,
+        )
+        removed += int(cursor.rowcount or 0)
+    return removed
+
+
+def delete_orphan_task_notification_reads(db: sqlite3.Connection) -> int:
+    """Remove task read markers whose task row no longer exists.
+
+    Task deletion removes markers explicitly; this sweep is the safety net for
+    markers orphaned by older versions or out-of-band deletes.  Markers for
+    other notification sources are left untouched.
+    """
+    cursor = db.execute(
+        """
+        DELETE FROM notification_reads
+        WHERE source = 'task'
+          AND NOT EXISTS (
+              SELECT 1 FROM tasks WHERE tasks.id = notification_reads.source_id
+          )
+        """
+    )
+    db.commit()
+    return int(cursor.rowcount or 0)

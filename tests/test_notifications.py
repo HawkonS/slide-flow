@@ -12,9 +12,10 @@ from fastapi.testclient import TestClient
 
 from app import db as database
 from app.config import settings
-from app.core.permissions import require_user
+from app.core.permissions import require_admin, require_user
 from app.db import init_db, now_iso
 from app.routers import notifications
+from app.routers import tasks as tasks_router
 from app.routers.dependencies import db_dep, db_read_dep
 
 
@@ -68,6 +69,7 @@ class NotificationFeedTests(unittest.TestCase):
 
         app = FastAPI()
         app.include_router(notifications.router, prefix="/api")
+        app.include_router(tasks_router.router)
 
         def override_user():
             return self.current_user
@@ -76,6 +78,7 @@ class NotificationFeedTests(unittest.TestCase):
             yield self.db
 
         app.dependency_overrides[require_user] = override_user
+        app.dependency_overrides[require_admin] = override_user
         app.dependency_overrides[db_dep] = override_db
         app.dependency_overrides[db_read_dep] = override_db
         self.client = TestClient(app)
@@ -137,6 +140,13 @@ class NotificationFeedTests(unittest.TestCase):
     def _list(self, **params):
         response = self.client.get("/api/me/notifications", params=params)
         return response
+
+    def _read_marker_task_ids(self) -> list[int]:
+        rows = self.db.execute(
+            "SELECT source_id FROM notification_reads "
+            "WHERE source = 'task' ORDER BY source_id"
+        ).fetchall()
+        return [int(row["source_id"]) for row in rows]
 
     def test_terminal_tasks_become_notifications_and_active_tasks_do_not(self):
         download_id = self._insert_task(
@@ -373,3 +383,73 @@ class NotificationFeedTests(unittest.TestCase):
             result_data={"suggested_tags": []},
         )
         self.assertEqual(self._list().json()["unread_count"], 1)
+
+    def test_deleting_tasks_removes_their_read_markers(self):
+        kept_id = self._insert_task(updated_at=_stamp(5), params={"show_id": 1})
+        single_id = self._insert_task(updated_at=_stamp(6), params={"show_id": 1})
+        bulk_id = self._insert_task(updated_at=_stamp(7), params={"show_id": 1})
+        other_user_task = self._insert_task(
+            user_id=int(self.user_b["id"]),
+            updated_at=_stamp(8),
+            params={"show_id": 1},
+        )
+        for task_id in (kept_id, single_id, bulk_id):
+            response = self.client.post(f"/api/me/notifications/task:{task_id}/read")
+            self.assertEqual(response.status_code, 200)
+        self.current_user = self.user_b
+        response = self.client.post(
+            f"/api/me/notifications/task:{other_user_task}/read"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.current_user = self.user_a
+        self.assertEqual(
+            self._read_marker_task_ids(),
+            sorted([kept_id, single_id, bulk_id, other_user_task]),
+        )
+
+        deleted = self.client.delete(f"/api/admin/tasks/{single_id}")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(
+            self._read_marker_task_ids(),
+            sorted([kept_id, bulk_id, other_user_task]),
+        )
+
+        deleted = self.client.post(
+            "/api/admin/tasks/bulk-delete",
+            json={"task_ids": [bulk_id, other_user_task]},
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["deleted"], 2)
+        self.assertEqual(self._read_marker_task_ids(), [kept_id])
+        remaining = self.db.execute("SELECT id FROM tasks ORDER BY id").fetchall()
+        self.assertEqual([int(row["id"]) for row in remaining], [kept_id])
+        self.assertEqual(self._list().json()["unread_count"], 0)
+        self.assertEqual(
+            [item["id"] for item in self._list(filter="read").json()["items"]],
+            [f"task:{kept_id}"],
+        )
+
+    def test_orphan_read_markers_are_swept_without_touching_live_notifications(self):
+        from app.services.notifications import delete_orphan_task_notification_reads
+
+        live_id = self._insert_task(updated_at=_stamp(5), params={"show_id": 1})
+        response = self.client.post(f"/api/me/notifications/task:{live_id}/read")
+        self.assertEqual(response.status_code, 200)
+        for source, source_id in (("task", 999999), ("legacy", 999999)):
+            self.db.execute(
+                """INSERT INTO notification_reads (user_id, source, source_id, read_at)
+                   VALUES (?, ?, ?, ?)""",
+                (int(self.user_a["id"]), source, source_id, _stamp(9)),
+            )
+        self.db.commit()
+
+        self.assertEqual(delete_orphan_task_notification_reads(self.db), 1)
+        rows = self.db.execute(
+            "SELECT source, source_id FROM notification_reads "
+            "ORDER BY source, source_id"
+        ).fetchall()
+        self.assertEqual(
+            [(str(row["source"]), int(row["source_id"])) for row in rows],
+            [("legacy", 999999), ("task", live_id)],
+        )
+        self.assertEqual(delete_orphan_task_notification_reads(self.db), 0)

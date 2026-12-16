@@ -823,8 +823,9 @@ def init_db() -> None:
                 WHERE status IN ('completed', 'failed', 'cancelled');
 
             -- Read state for derived notifications. There is intentionally no
-            -- foreign key to tasks: the marker must survive an event source
-            -- being removed and must never block task cleanup.
+            -- foreign key to tasks: task deletion removes the matching markers
+            -- explicitly and the retention loop sweeps leftovers, so task
+            -- cleanup can never be blocked by a read-state constraint.
             CREATE TABLE IF NOT EXISTS notification_reads (
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 source TEXT NOT NULL DEFAULT 'task',
