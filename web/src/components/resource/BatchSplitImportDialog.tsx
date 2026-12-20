@@ -33,6 +33,31 @@ export interface ResourceImportWizardProps {
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
   onShowCreated?: (show: { id: number; name: string }) => void;
+  /** 为创建放映提供页面：保留普通导入与查重流程，由调用方决定返回组合或直接发布。 */
+  importForShowAuthoring?: boolean;
+  onResourcesImported?: (resources: Array<{ id: number; name: string }>) => void;
+  /** 上传内容要直接发布为目标放映的一版时，导入成功后调用；失败可重试发布。 */
+  onPublishImported?: (resourceIds: number[], pageVersions: number[]) => Promise<void>;
+  /** 确认导入前展示本次要发布的目标版本，避免用户看不到外层已经填写的版本信息。 */
+  publishDestination?: {
+    showName: string;
+    currentVersionNo: number;
+    versionName: string;
+    changeNote: string;
+  };
+  /** 从合并入口进入时，新页面的素材信息默认继承目标放映。 */
+  initialMaterial?: {
+    name: string;
+    subject: string;
+    status: string;
+    tagList: string[];
+    visibilityScope: "public" | "partial" | "private";
+    visibleUserIds: number[];
+    visibleUserTags: string[];
+    managementScope: "public" | "partial" | "private";
+    manageUserIds: number[];
+    manageUserTags: string[];
+  };
   ownerId?: number;
   taskId?: number;
   onTaskCreated?: (taskId: number | null) => void;
@@ -89,8 +114,9 @@ const formatSessionRemaining = (ms: number) => {
   return `${total} 秒`;
 };
 
-export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, ownerId, taskId: initialTaskId, onTaskCreated, target = "resources" }: ResourceImportWizardProps) {
+export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, importForShowAuthoring = false, onResourcesImported, onPublishImported, publishDestination, initialMaterial, ownerId, taskId: initialTaskId, onTaskCreated, target = "resources" }: ResourceImportWizardProps) {
   const templateMode = target === "templates";
+  const authoringMode = importForShowAuthoring && !templateMode;
   const steps = React.useMemo(() => templateMode ? STEPS.filter((item) => item.id !== "duplicates") : STEPS, [templateMode]);
   const [step, setStep] = React.useState<Step>(initialTaskId ? "fonts" : "upload");
   const [taskId, setTaskId] = React.useState<number | null>(initialTaskId ?? null);
@@ -135,8 +161,8 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
   const [duplicateChoices, setDuplicateChoices] = React.useState<Record<number, DuplicateChoice>>({});
   const duplicateTouchedRef = React.useRef<Set<number>>(new Set());
   const [reusedCount, setReusedCount] = React.useState(0);
-  const [namePrefix, setNamePrefix] = React.useState("");
-  const nameEditedRef = React.useRef(false);
+  const [namePrefix, setNamePrefix] = React.useState(initialMaterial?.name ?? "");
+  const nameEditedRef = React.useRef(Boolean(initialMaterial?.name));
   const [pageTitles, setPageTitles] = React.useState<string[]>([]);
   const [sourceSlideCount, setSourceSlideCount] = React.useState(0);
   const [skippedPages, setSkippedPages] = React.useState<number[]>([]);
@@ -144,12 +170,12 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
   const titlesSeededRef = React.useRef<string | null>(null);
   const detectedTitlesRef = React.useRef<string[]>([]);
   const titleNameFilledRef = React.useRef(false);
-  const [subject, setSubject] = React.useState(DEFAULT_RESOURCE_SUBJECT);
-  const [status, setStatus] = React.useState("");
-  const [tagList, setTagList] = React.useState<string[]>([]);
+  const [subject, setSubject] = React.useState(initialMaterial?.subject ?? DEFAULT_RESOURCE_SUBJECT);
+  const [status, setStatus] = React.useState(initialMaterial?.status ?? "");
+  const [tagList, setTagList] = React.useState<string[]>(initialMaterial?.tagList ?? []);
   // Metadata from the previous import, so an abandoned or expired batch does
   // not force the operator to re-pick scopes and grants for the retry.
-  const [importDraft, setImportDraft] = React.useState<ImportDraft | null>(() => (templateMode || initialTaskId ? null : readImportDraft(ownerId)));
+  const [importDraft, setImportDraft] = React.useState<ImportDraft | null>(() => (templateMode || initialTaskId || initialMaterial ? null : readImportDraft(ownerId)));
   const [sessionExpiresAt, setSessionExpiresAt] = React.useState<number | null>(null);
   const [sessionLost, setSessionLost] = React.useState(false);
   const [clock, setClock] = React.useState(() => Date.now());
@@ -157,14 +183,14 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
     setSubject(defaults.subject || "");
     setStatus(defaults.status || "");
     setTagList(defaults.resource_tags ?? []);
-  }, templateMode || Boolean(initialTaskId) || Boolean(taskId) || Boolean(importDraft));
-  const [visibilityScope, setVisibilityScope] = React.useState<ScopeValue | "">("");
-  const [managementScope, setManagementScope] = React.useState<ScopeValue | "">("");
+  }, templateMode || Boolean(initialTaskId) || Boolean(taskId) || Boolean(importDraft) || Boolean(initialMaterial));
+  const [visibilityScope, setVisibilityScope] = React.useState<ScopeValue | "">(initialMaterial?.visibilityScope ?? "");
+  const [managementScope, setManagementScope] = React.useState<ScopeValue | "">(initialMaterial?.managementScope ?? "");
   const [scopePicker, setScopePicker] = React.useState<"visibility" | "management" | null>(null);
-  const [visibleUserIds, setVisibleUserIds] = React.useState<number[]>([]);
-  const [visibleUserTags, setVisibleUserTags] = React.useState<string[]>([]);
-  const [manageUserIds, setManageUserIds] = React.useState<number[]>([]);
-  const [manageUserTags, setManageUserTags] = React.useState<string[]>([]);
+  const [visibleUserIds, setVisibleUserIds] = React.useState<number[]>(initialMaterial?.visibleUserIds ?? []);
+  const [visibleUserTags, setVisibleUserTags] = React.useState<string[]>(initialMaterial?.visibleUserTags ?? []);
+  const [manageUserIds, setManageUserIds] = React.useState<number[]>(initialMaterial?.manageUserIds ?? []);
+  const [manageUserTags, setManageUserTags] = React.useState<string[]>(initialMaterial?.manageUserTags ?? []);
   const [remarkHtml, setRemarkHtml] = React.useState("");
   const [templateSeries, setTemplateSeries] = React.useState("");
   const [templatePlatform, setTemplatePlatform] = React.useState("wps");
@@ -188,10 +214,13 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
   const [showCreating, setShowCreating] = React.useState(false);
   const [createdShow, setCreatedShow] = React.useState<{ id: number; name: string } | null>(null);
   const [showRetryIds, setShowRetryIds] = React.useState<number[] | null>(null);
+  const [showRetryVersions, setShowRetryVersions] = React.useState<number[] | null>(null);
   const showCreatingRef = React.useRef(false);
   const showDraftSeededRef = React.useRef(false);
   const showNameEditedRef = React.useRef(false);
   const onShowCreatedRef = React.useRef(onShowCreated);
+  const onResourcesImportedRef = React.useRef(onResourcesImported);
+  const onPublishImportedRef = React.useRef(onPublishImported);
   // Only a task opened from Task Management should be auto-positioned by the
   // poller. During a live import, the user owns the step navigation.
   const autoNavigateRef = React.useRef(Boolean(initialTaskId));
@@ -237,6 +266,8 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
   const showTitleEditor = !templateMode && slideCount > 1 && pageTitles.length > 0;
   onSuccessRef.current = onSuccess;
   onShowCreatedRef.current = onShowCreated;
+  onResourcesImportedRef.current = onResourcesImported;
+  onPublishImportedRef.current = onPublishImported;
   const completeCommit = React.useCallback((completedSessionId: string, created: number, message = "导入完成") => {
     if (commitCompletedRef.current) return;
     commitCompletedRef.current = true;
@@ -273,7 +304,7 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
     setPageTitles([]); setSourceSlideCount(0); setSkippedPages([]);
     titlesSeededRef.current = null; detectedTitlesRef.current = [];
     titleNameFilledRef.current = false;
-    setCreatedCount(null); setReusedCount(0); setCreatedShow(null); setShowError(null); setShowRetryIds(null);
+    setCreatedCount(null); setReusedCount(0); setCreatedShow(null); setShowError(null); setShowRetryIds(null); setShowRetryVersions(null);
     setStep("upload");
   };
 
@@ -364,6 +395,28 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
     }
   };
 
+  const publishImportedShowVersion = async (resourceIds: number[], pageVersions: number[]) => {
+    const publish = onPublishImportedRef.current;
+    if (!publish || showCreatingRef.current) return;
+    showCreatingRef.current = true;
+    setShowCreating(true);
+    setShowError(null);
+    setShowRetryIds(resourceIds);
+    setShowRetryVersions(pageVersions);
+    try {
+      await publish(resourceIds, pageVersions);
+      setShowRetryIds(null);
+      setShowRetryVersions(null);
+    } catch (error) {
+      // 页面已经保存成功，不能因为发布失败再提交一次导入。
+      setShowError((error as Error).message || "新版本发布失败，请稍后重试");
+      toast.error((error as Error).message || "新版本发布失败，请稍后重试");
+    } finally {
+      showCreatingRef.current = false;
+      setShowCreating(false);
+    }
+  };
+
   const validateMetadata = () => {
     let error: string | null = null;
     if (templateMode && !templateSeries.trim()) error = "请填写模板系列";
@@ -399,9 +452,9 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
     };
   }, []);
   React.useEffect(() => {
-    if (templateMode || initialTaskId || importDraft || ownerId === undefined) return;
+    if (templateMode || initialTaskId || importDraft || initialMaterial || ownerId === undefined) return;
     setImportDraft(readImportDraft(ownerId));
-  }, [ownerId, templateMode, initialTaskId, importDraft]);
+  }, [initialMaterial, ownerId, templateMode, initialTaskId, importDraft]);
   const draftAppliedRef = React.useRef(false);
   React.useEffect(() => {
     // A resumed task seeds its own metadata from the task row; the local draft
@@ -455,10 +508,10 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
   React.useEffect(() => {
     // A single-page import has one editable name: prefill it from the title
     // until the operator changes it, so the name field stays authoritative.
-    if (templateMode || slideCount !== 1 || nameEditedRef.current) return;
+    if (templateMode || initialMaterial || slideCount !== 1 || nameEditedRef.current) return;
     const title = (pageTitles[0] || "").trim();
     if (title) { setNamePrefix(title); titleNameFilledRef.current = true; }
-  }, [pageTitles, slideCount, templateMode]);
+  }, [initialMaterial, pageTitles, slideCount, templateMode]);
   React.useEffect(() => { contentRef.current?.scrollTo({ top: 0 }); }, [step]);
   React.useEffect(() => { setPreviewIndex(null); }, [step, sessionId]);
   React.useEffect(() => {
@@ -555,7 +608,7 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
         : selectedReplacementCount ? "已选择字体替换但尚未应用，请回到「字体检测」点「应用替换并下一步」"
           : !previewsReviewed ? "请回到「图片渲染」确认所有预览图都已加载成功"
             : !duplicatesReady ? "查重还没完成，请回到「重复检查」等待结果或选择跳过查重"
-              : busy ? "正在处理，请稍候" : null;
+              : null;
   const duplicateCounts = React.useMemo(() => {
     const counts: Record<DuplicateAction, number> = { reuse: 0, iterate: 0, overwrite: 0, new: 0 };
     for (const item of duplicateData?.items ?? []) {
@@ -822,7 +875,7 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       if (showValidation) { setShowError(showValidation); toast.error(showValidation); return; }
     }
     if (!startOperation("commit")) return;
-    commitCompletedRef.current = false; setCommitProgress({ status: "processing", progress: 0, total: slideCount, message: `正在准备保存${templateMode ? "标准模板" : "单页素材"}…` }); setUploadError(null); setUploadUncertain(false); uploadingRef.current = true; if (!templateMode) { rememberPendingImport(ownerId, { sessionId, slideCount }); rememberImportDraft(ownerId, { subject, status, tagList, visibilityScope, managementScope, visibleUserIds, visibleUserTags, manageUserIds, manageUserTags, remarkHtml }); }
+    commitCompletedRef.current = false; setCommitProgress({ status: "processing", progress: 0, total: slideCount, message: authoringMode && onPublishImported ? "正在导入页面并发布新版本，请稍候…" : `正在准备保存${templateMode ? "标准模板" : "单页素材"}…` }); setUploadError(null); setUploadUncertain(false); uploadingRef.current = true; if (!templateMode) { rememberPendingImport(ownerId, { sessionId, slideCount }); rememberImportDraft(ownerId, { subject, status, tagList, visibilityScope, managementScope, visibleUserIds, visibleUserTags, manageUserIds, manageUserTags, remarkHtml }); }
     try {
       const actions = Object.fromEntries(
         Object.entries(duplicateChoices).map(([index, choice]) => [
@@ -833,15 +886,28 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       const pageTitlePayload = !templateMode && slideCount > 1 && titlesSeededRef.current !== null
         ? Array.from({ length: slideCount }, (_, index) => (pageTitles[index] || "").trim())
         : null;
-      const result = await api<{ created: number; reused?: number; iterated?: number; overwritten?: number; resource_ids?: number[] }>(`/api/resource-import/${sessionId}/commit`, { method: "POST", json: templateMode ? { series: templateSeries.trim(), subject: subject.trim(), platform: templatePlatform, ratio: templateRatio, template_type: templateType, visibility_scope: visibilityScope, management_scope: managementScope, visible_user_ids: visibleUserIds, visible_user_tags: visibleUserTags, manage_user_ids: manageUserIds, manage_user_tags: manageUserTags } : { name_prefix: namePrefix.trim(), subject: subject.trim() || DEFAULT_RESOURCE_SUBJECT, tags: serializeTags(tagList), status, visibility_scope: visibilityScope, management_scope: managementScope, visible_user_ids: visibleUserIds, visible_user_tags: visibleUserTags, manage_user_ids: manageUserIds, manage_user_tags: manageUserTags, remark_html: remarkHtml, ...(pageTitlePayload ? { page_titles: pageTitlePayload } : {}), ...(Object.keys(actions).length > 0 ? { actions } : {}) } });
+      const result = await api<{ created: number; reused?: number; iterated?: number; overwritten?: number; resource_ids?: number[]; resource_versions?: number[] }>(`/api/resource-import/${sessionId}/commit`, { method: "POST", json: templateMode ? { series: templateSeries.trim(), subject: subject.trim(), platform: templatePlatform, ratio: templateRatio, template_type: templateType, visibility_scope: visibilityScope, management_scope: managementScope, visible_user_ids: visibleUserIds, visible_user_tags: visibleUserTags, manage_user_ids: manageUserIds, manage_user_tags: manageUserTags } : { name_prefix: namePrefix.trim(), subject: subject.trim() || DEFAULT_RESOURCE_SUBJECT, tags: serializeTags(tagList), status, visibility_scope: visibilityScope, management_scope: managementScope, visible_user_ids: visibleUserIds, visible_user_tags: visibleUserTags, manage_user_ids: manageUserIds, manage_user_tags: manageUserTags, remark_html: remarkHtml, ...(pageTitlePayload ? { page_titles: pageTitlePayload } : {}), ...(Object.keys(actions).length > 0 ? { actions } : {}) } });
       if (result.created !== slideCount) throw new Error("服务器返回的保存数量异常，请核对任务结果");
       setReusedCount(result.reused ?? 0);
-      if (!templateMode && showEnabled) {
+      if (authoringMode) {
+        const resourceIds = result.resource_ids ?? [];
+        if (resourceIds.length !== result.created) throw new Error("服务器未返回完整的页面编号，请到单页素材库核对这批页面。");
+        const resourceVersions = result.resource_versions ?? [];
+        if (onPublishImportedRef.current && resourceVersions.length !== resourceIds.length) {
+          throw new Error("服务器未返回完整的页面版本，请到单页素材库核对后重新上传。");
+        }
+        const imported = resourceIds.map((id, index) => ({ id, name: effectivePageName(index) || `素材 #${id}` }));
+        completeCommit(sessionId, result.created);
+        if (onPublishImportedRef.current) await publishImportedShowVersion(resourceIds, resourceVersions);
+        else onResourcesImportedRef.current?.(imported);
+      } else if (!templateMode && showEnabled) {
         const resourceIds = result.resource_ids ?? [];
         if (resourceIds.length === result.created) await createShowForImport(resourceIds);
         else setShowError("服务器未返回这批素材的编号，无法自动创建放映素材；请到放映素材页手动创建。");
+        completeCommit(sessionId, result.created);
+      } else {
+        completeCommit(sessionId, result.created);
       }
-      completeCommit(sessionId, result.created);
     } catch (error) {
       // 423 = the session lease is held by another in-flight request. Any other
       // conflict (for example a page still referenced by an active share) is a
@@ -889,7 +955,9 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       void generatePreviews();
       return;
     }
-    if (step === "render" && previewsReviewed) setStep(templateMode ? "confirm" : "duplicates");
+    if (step === "render" && previewsReviewed) {
+      setStep(templateMode ? "confirm" : "duplicates");
+    }
     else if (step === "duplicates") setStep("confirm");
   };
   const previous = () => { if (operationRef.current === null) { autoNavigateRef.current = false; setStep(steps[Math.max(0, stepIndex - 1)].id); } };
@@ -923,7 +991,7 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       : `${fallbackPageName(0)} ～ ${fallbackPageName(slideCount - 1)}`;
 
   return <div onChangeCapture={markDefaultsTouched} className="relative flex h-full min-h-0 flex-col bg-background"><div className="flex h-full min-h-0 w-full flex-col gap-4 overflow-hidden">
-    <header className="shrink-0"><h1 className="text-xl font-semibold tracking-tight">{templateMode ? "导入标准模板系列" : "导入单页素材"}</h1><p className="mt-1 text-sm text-muted-foreground">上传 PPT 并填写信息后，平台会在后台完成字体检测和图片渲染；{templateMode ? "每页将按 PPT 顺序保存为同一系列。" : "可留在此处继续，也可稍后从任务管理恢复。"}</p></header>
+    <header className="shrink-0"><h1 className="text-xl font-semibold tracking-tight">{templateMode ? "导入标准模板系列" : authoringMode ? "上传新文件" : "导入单页素材"}</h1><p className="mt-1 text-sm text-muted-foreground">{authoringMode ? "文件会按页拆成单页素材并完成字体检测、图片渲染和重复检查；确认后保存页面。" : `上传 PPT 并填写信息后，平台会在后台完成字体检测和图片渲染；${templateMode ? "每页将按 PPT 顺序保存为同一系列。" : "可留在此处继续，也可稍后从任务管理恢复。"}`}</p></header>
     <nav aria-label="素材导入步骤" className="shrink-0"><ol className={cn("grid gap-1 sm:gap-3", templateMode ? "grid-cols-4" : "grid-cols-5")}>{steps.map((item, index) => { const current = item.id === step; const completed = index < stepIndex || createdCount !== null; return <li key={item.id} aria-current={current ? "step" : undefined} className={cn("flex flex-col items-center gap-1.5 rounded-md border px-1 py-2 text-center text-xs sm:flex-row sm:justify-center sm:gap-2 sm:px-3 sm:text-sm", current ? "border-foreground/25 bg-primary-weak font-medium text-foreground" : completed ? "border-foreground/15 text-foreground" : "border-transparent bg-muted/40 text-muted-foreground")}><span className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-full", current ? "bg-primary text-primary-foreground" : "bg-muted")}>{completed ? <CheckCircle2 className="h-4 w-4" /> : index + 1}</span>{item.label}</li>; })}</ol></nav>
     <div ref={contentRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-0.5 pb-1" aria-busy={busy}>
       {sessionLost && createdCount === null && <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-4">
@@ -1024,9 +1092,9 @@ export function ResourceImportWizard({ onOpenChange, onSuccess, onShowCreated, o
       </section>}
 
           {step === "duplicates" && !templateMode && <section className="grid gap-4 rounded-lg border p-4"><h2 className="sr-only">4. 重复检查</h2><div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><p>点击图片可放大对比，支持闪烁查看差异。</p><p className="shrink-0 tabular-nums">{duplicateStatus === "checking" || duplicateStatus === "warming" ? (duplicateData?.text_remaining ? "正在补齐文字比对…" : "正在比对素材库…") : `共 ${slideCount} 页，${duplicateData?.items.length ?? 0} 页可处理`}</p></div><ImportDuplicatePanel status={duplicateStatus} data={duplicateData} error={duplicateError} skipped={duplicateSkipped} choices={duplicateChoices} pagePreviewUrl={getPreviewUrl} onChoiceChange={(index, choice) => { duplicateTouchedRef.current.add(index); setDuplicateChoices((previous) => ({ ...previous, [index]: choice })); }} onApplyAll={applyAllDuplicates} onSkip={() => setDuplicateSkipped(true)} disabled={busy || commitProgress?.status === "processing"} /></section>}
-      {step === "confirm" && <section className="grid gap-4 rounded-lg border p-4"><h2 className="sr-only">{templateMode ? "4" : "5"}. 确认导入</h2>{createdCount === null && commitBlockedReason && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">暂时无法提交：{commitBlockedReason}</p>}{createdCount !== null ? <div className="rounded-md border border-green-300 bg-green-50 p-5 text-green-900"><p className="flex items-center gap-2 font-medium"><CheckCircle2 className="h-5 w-5" />导入完成，已保存 {createdCount} 个{templateMode ? "标准模板" : "单页素材"}{reusedCount > 0 ? `（复用 ${reusedCount} 个已有素材）` : ""}</p>{!templateMode && createdShow && <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">已创建放映素材《{createdShow.name}》。<Button asChild size="sm" variant="outline"><Link to={`/shows/${createdShow.id}`} state={{ detailOrigin: { url: "/manage/shows", key: "", scroll: {} } }}>查看放映素材</Link></Button></p>}{!templateMode && showError && <div className="mt-2 space-y-2 text-sm text-amber-800"><p role="alert">素材已导入，但放映素材未创建：{showError}</p>{showRetryIds && !createdShow && <Button type="button" size="sm" variant="outline" disabled={showCreating} onClick={() => { if (!showCreating && showRetryIds) void createShowForImport(showRetryIds); }}>{showCreating ? "正在创建…" : "重试创建放映素材"}</Button>}</div>}</div> : <><dl className="grid gap-4 rounded-md bg-muted/30 p-4 text-sm sm:grid-cols-2"><div><dt className="text-muted-foreground">源文件</dt><dd className="mt-1 break-all font-medium">{pptFile?.name}</dd></div><div><dt className="text-muted-foreground">{templateMode ? "模板数量" : "素材数量"}</dt><dd className="mt-1 font-medium">{slideCount} 个{templateMode ? "标准模板" : "单页素材"}</dd></div><div><dt className="text-muted-foreground">{templateMode ? "系列" : "名称"}</dt><dd className="mt-1 break-all font-medium">{templateMode ? templateSeries.trim() : <div className="space-y-2"><Input aria-label="修改素材名称" maxLength={120} value={namePrefix} disabled={busy || commitProgress?.status === "processing"} onChange={(event) => { nameEditedRef.current = true; setNamePrefix(event.target.value); }} /><p className="text-xs font-normal text-muted-foreground">{importNamePreview}</p>{!templateMode && slideCount > 1 && titledPageCount > 0 && <details open={slideCount <= 20} className="rounded-md border bg-muted/20 p-2"><summary className="cursor-pointer text-xs font-medium">各页名称（{slideCount} 页）</summary><div className="mt-2 max-h-48 space-y-1 overflow-y-auto pr-1 text-xs font-normal">{Array.from({ length: slideCount }, (_, index) => { const sourcePage = sourcePageNumbers[index] ?? index + 1; const choice = duplicateChoices[index]; const actionLabel = choice?.action === "reuse" ? "复用已有素材，不改名" : choice?.action === "iterate" ? "迭代已有素材，不改名" : choice?.action === "overwrite" ? "覆盖已有素材，不改名" : ""; return <div key={index} className="flex items-start justify-between gap-2"><span className="shrink-0 text-muted-foreground">第 {sourcePage} 页</span><span className="min-w-0 flex-1 truncate text-right font-medium" title={effectivePageName(index)}>{effectivePageName(index)}</span>{actionLabel && <span className="shrink-0 text-[11px] text-muted-foreground">{actionLabel}</span>}</div>; })}</div></details>}</div>}</dd></div><div><dt className="text-muted-foreground">主体</dt><dd className="mt-1 font-medium">{subject.trim() || "未设置"}</dd></div></dl>{!templateMode && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-3 text-sm"><p>{duplicateSkipped ? "已跳过查重，本批页面将全部新建。" : `重复页面处理：复用 ${duplicateCounts.reuse} · 迭代 ${duplicateCounts.iterate} · 覆盖 ${duplicateCounts.overwrite} · 新建 ${duplicateCounts.new}`}</p><Button type="button" variant="ghost" size="sm" onClick={() => setStep("duplicates")}>返回修改</Button></div>}{!templateMode && <ImportShowOption enabled={showEnabled} onEnabledChange={toggleShowOption} draft={showDraft} onDraftChange={(next) => { if (next.name !== showDraft.name) showNameEditedRef.current = true; setShowDraft(next); setShowError(null); }} disabled={busy || commitProgress?.status === "processing"} ownerId={ownerId} error={showError} />}{(operation === "commit" || commitProgress?.status === "processing") && <div className="space-y-2 rounded-md border border-primary/20 bg-primary/5 p-4" role="status" aria-live="polite"><p className="flex items-center gap-2 text-sm font-medium"><Loader2 className="h-4 w-4 animate-spin" />{commitProgress?.message || "该导入会话正在处理中，请稍候…"}</p>{(commitProgress?.total || slideCount) > 0 && <><div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={commitProgress?.total || slideCount} aria-valuenow={commitProgress?.progress || 0} aria-label="导入保存进度"><div className="h-full bg-primary transition-all" style={{ width: `${Math.min(100, Math.round(((commitProgress?.progress || 0) / (commitProgress?.total || slideCount)) * 100))}%` }} /></div><p className="text-xs text-muted-foreground">已保存 {commitProgress?.progress || 0} / {commitProgress?.total || slideCount} 个{templateMode ? "标准模板" : "单页素材"}</p></>}</div>}{uploadError && <p role="alert" className="rounded-none border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{uploadError}</p>}{uploadUncertain && <p className="text-sm text-amber-700">服务器响应中断，任务可能已经保存，请到任务管理核对，不要重复导入。</p>}</>}</section>}
+      {step === "confirm" && <section className="grid gap-4 rounded-lg border p-4"><h2 className="sr-only">{templateMode ? "4" : "5"}. 确认导入</h2>{createdCount === null && commitBlockedReason && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">暂时无法提交：{commitBlockedReason}</p>}{createdCount !== null ? <div className="rounded-md border border-green-300 bg-green-50 p-5 text-green-900"><p className="flex items-center gap-2 font-medium"><CheckCircle2 className="h-5 w-5" />导入完成，已保存 {createdCount} 个{templateMode ? "标准模板" : "单页素材"}{reusedCount > 0 ? `（复用 ${reusedCount} 个已有素材）` : ""}</p>{!templateMode && createdShow && <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">已创建放映素材《{createdShow.name}》。<Button asChild size="sm" variant="outline"><Link to={`/shows/${createdShow.id}`} state={{ detailOrigin: { url: "/manage/shows", key: "", scroll: {} } }}>查看放映素材</Link></Button></p>}{authoringMode && showCreating && <p role="status" className="mt-2 text-sm">页面已保存，正在发布新版本…</p>}{!templateMode && showError && <div className="mt-2 space-y-2 text-sm text-amber-800"><p role="alert">{authoringMode ? `页面已导入，但发布新版本失败：${showError}` : `素材已导入，但放映素材未创建：${showError}`}</p>{showRetryIds && !createdShow && <Button type="button" size="sm" variant="outline" disabled={showCreating} onClick={() => { if (!showCreating && showRetryIds) { if (authoringMode) void publishImportedShowVersion(showRetryIds, showRetryVersions ?? []); else void createShowForImport(showRetryIds); } }}>{showCreating ? (authoringMode ? "正在发布…" : "正在创建…") : (authoringMode ? "重试发布新版本" : "重试创建放映素材")}</Button>}</div>}</div> : <><dl className="grid gap-4 rounded-md bg-muted/30 p-4 text-sm sm:grid-cols-2"><div><dt className="text-muted-foreground">源文件</dt><dd className="mt-1 break-all font-medium">{pptFile?.name}</dd></div><div><dt className="text-muted-foreground">{templateMode ? "模板数量" : "素材数量"}</dt><dd className="mt-1 font-medium">{slideCount} 个{templateMode ? "标准模板" : "单页素材"}</dd></div><div><dt className="text-muted-foreground">{templateMode ? "系列" : "名称"}</dt><dd className="mt-1 break-all font-medium">{templateMode ? templateSeries.trim() : <div className="space-y-2"><Input aria-label="修改素材名称" maxLength={120} value={namePrefix} disabled={busy || commitProgress?.status === "processing"} onChange={(event) => { nameEditedRef.current = true; setNamePrefix(event.target.value); }} /><p className="text-xs font-normal text-muted-foreground">{importNamePreview}</p>{!templateMode && slideCount > 1 && titledPageCount > 0 && <details open={slideCount <= 20} className="rounded-md border bg-muted/20 p-2"><summary className="cursor-pointer text-xs font-medium">各页名称（{slideCount} 页）</summary><div className="mt-2 max-h-48 space-y-1 overflow-y-auto pr-1 text-xs font-normal">{Array.from({ length: slideCount }, (_, index) => { const sourcePage = sourcePageNumbers[index] ?? index + 1; const choice = duplicateChoices[index]; const actionLabel = choice?.action === "reuse" ? "复用已有素材，不改名" : choice?.action === "iterate" ? "迭代已有素材，不改名" : choice?.action === "overwrite" ? "覆盖已有素材，不改名" : ""; return <div key={index} className="flex items-start justify-between gap-2"><span className="shrink-0 text-muted-foreground">第 {sourcePage} 页</span><span className="min-w-0 flex-1 truncate text-right font-medium" title={effectivePageName(index)}>{effectivePageName(index)}</span>{actionLabel && <span className="shrink-0 text-[11px] text-muted-foreground">{actionLabel}</span>}</div>; })}</div></details>}</div>}</dd></div><div><dt className="text-muted-foreground">主体</dt><dd className="mt-1 font-medium">{subject.trim() || "未设置"}</dd></div></dl>{!templateMode && !authoringMode && <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-3 text-sm"><p>{duplicateSkipped ? "已跳过查重，本批页面将全部新建。" : `重复页面处理：复用 ${duplicateCounts.reuse} · 迭代 ${duplicateCounts.iterate} · 覆盖 ${duplicateCounts.overwrite} · 新建 ${duplicateCounts.new}`}</p><Button type="button" variant="ghost" size="sm" onClick={() => setStep("duplicates")}>返回修改</Button></div>}{authoringMode && publishDestination && <div className="rounded-lg border border-primary/25 bg-primary/5 p-4 text-sm"><p className="font-medium">确认后将自动发布到《{publishDestination.showName}》v{publishDestination.currentVersionNo + 1}</p><div className="mt-2 grid gap-1 text-xs leading-5 text-muted-foreground"><p>新版本名称：<span className="font-medium text-foreground">{publishDestination.versionName}</span></p><p>变更说明：<span className="text-foreground">{publishDestination.changeNote}</span></p></div><p className="mt-2 text-xs leading-5 text-muted-foreground">这批页面会按源文件页序自动组成一个放映作为目标的新版本；目标旧版本和其他放映都会保留。</p></div>}{!templateMode && !authoringMode && <ImportShowOption enabled={showEnabled} onEnabledChange={toggleShowOption} draft={showDraft} onDraftChange={(next) => { if (next.name !== showDraft.name) showNameEditedRef.current = true; setShowDraft(next); setShowError(null); }} disabled={busy || commitProgress?.status === "processing"} ownerId={ownerId} error={showError} />}{(operation === "commit" || commitProgress?.status === "processing") && <div className="space-y-2 rounded-md border border-primary/20 bg-primary/5 p-4" role="status" aria-live="polite"><p className="flex items-center gap-2 text-sm font-medium"><Loader2 className="h-4 w-4 animate-spin" />{commitProgress?.message || "该导入会话正在处理中，请稍候…"}</p>{(commitProgress?.total || slideCount) > 0 && <><div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={commitProgress?.total || slideCount} aria-valuenow={commitProgress?.progress || 0} aria-label="导入保存进度"><div className="h-full bg-primary transition-all" style={{ width: `${Math.min(100, Math.round(((commitProgress?.progress || 0) / (commitProgress?.total || slideCount)) * 100))}%` }} /></div><p className="text-xs text-muted-foreground">已保存 {commitProgress?.progress || 0} / {commitProgress?.total || slideCount} 个{templateMode ? "标准模板" : "单页素材"}</p></>}</div>}{uploadError && <p role="alert" className="rounded-none border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{uploadError}</p>}{uploadUncertain && <p className="text-sm text-amber-700">服务器响应中断，任务可能已经保存，请到任务管理核对，不要重复导入。</p>}</>}</section>}
     </div>
-    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t pt-3"><span role="status" className="text-xs text-muted-foreground">第 {stepIndex + 1} / {steps.length} 步 · {steps[stepIndex].label}{sessionId && createdCount === null && sessionRemainingMs !== null && <span className={cn("ml-1", sessionRemainingMs < 10 * 60_000 && "font-medium text-amber-700")}>· 临时会话剩余 {formatSessionRemaining(sessionRemainingMs)}</span>}</span><div className="flex flex-wrap justify-end gap-2">{createdCount !== null ? <Button type="button" onClick={close}>{templateMode ? "返回标准模板" : "返回素材库"}</Button> : <><Button type="button" variant="ghost" onClick={close} disabled={busy && operation !== "render"}><X className="mr-1 h-4 w-4" />关闭</Button>{stepIndex > 0 && <Button type="button" variant="outline" onClick={previous} disabled={busy}><ArrowLeft className="mr-1 h-4 w-4" />上一步</Button>}{step === "confirm" ? <Button type="button" onClick={commit} title={commitBlockedReason || undefined} disabled={busy || sessionLost || !previewsReviewed || !!missingFonts.length || !!selectedReplacementCount || !sessionId || !duplicatesReady}><Upload className="mr-1 h-4 w-4" />{showEnabled ? "确认导入并创建放映素材" : "确认导入"}</Button> : step === "duplicates" ? <Button type="button" onClick={() => setStep("confirm")} disabled={busy || sessionLost || !duplicatesReady}>下一步：确认导入<ArrowRight className="ml-1 h-4 w-4" /></Button> : <Button type="button" onClick={next} disabled={busy || sessionLost || (step === "upload" ? !pptFile : step === "fonts" ? !sessionId || standardFontsLoading || !!standardFontsError || (!!missingFonts.length && !selectedReplacementCount) : !previewsReviewed)}>{step === "upload" ? "创建上传任务" : step === "fonts" ? (missingFonts.length || selectedReplacementCount ? "应用替换并下一步" : "字体已确认，下一步") : "图片已确认，下一步"}<ArrowRight className="ml-1 h-4 w-4" /></Button>}</>}</div></footer>
+    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t pt-3"><span role="status" className="text-xs text-muted-foreground">第 {stepIndex + 1} / {steps.length} 步 · {steps[stepIndex].label}{sessionId && createdCount === null && !busy && sessionRemainingMs !== null && <span className={cn("ml-1", sessionRemainingMs < 10 * 60_000 && "font-medium text-amber-700")}>· 临时会话剩余 {formatSessionRemaining(sessionRemainingMs)}</span>}</span><div className="flex flex-wrap justify-end gap-2">{createdCount !== null ? <Button type="button" onClick={close} disabled={showCreating}>{showCreating ? "正在发布…" : templateMode ? "返回标准模板" : authoringMode ? (onPublishImported ? "返回放映详情" : "返回创建页") : "返回素材库"}</Button> : <><Button type="button" variant="ghost" onClick={close} disabled={busy && operation !== "render"}><X className="mr-1 h-4 w-4" />关闭</Button>{stepIndex > 0 && <Button type="button" variant="outline" onClick={previous} disabled={busy}><ArrowLeft className="mr-1 h-4 w-4" />上一步</Button>}{step === "confirm" ? <Button type="button" onClick={commit} title={commitBlockedReason || undefined} disabled={busy || sessionLost || !previewsReviewed || !!missingFonts.length || !!selectedReplacementCount || !sessionId || !duplicatesReady}><Upload className="mr-1 h-4 w-4" />{authoringMode ? (onPublishImported ? "确认导入并发布新版本" : "确认导入并返回创建放映") : showEnabled ? "确认导入并创建放映素材" : "确认导入"}</Button> : step === "duplicates" ? <Button type="button" onClick={() => setStep("confirm")} disabled={busy || sessionLost || !duplicatesReady}>下一步：确认导入<ArrowRight className="ml-1 h-4 w-4" /></Button> : <Button type="button" onClick={next} disabled={busy || sessionLost || (step === "upload" ? !pptFile : step === "fonts" ? !sessionId || standardFontsLoading || !!standardFontsError || (!!missingFonts.length && !selectedReplacementCount) : !previewsReviewed)}>{step === "upload" ? "创建上传任务" : step === "fonts" ? (missingFonts.length || selectedReplacementCount ? "应用替换并下一步" : "字体已确认，下一步") : "图片已确认，下一步"}<ArrowRight className="ml-1 h-4 w-4" /></Button>}</>}</div></footer>
   </div>
     <Dialog open={scopePicker !== null} onOpenChange={(open) => { if (!open) setScopePicker(null); }}>
       <DialogContent className="max-w-2xl">

@@ -447,7 +447,13 @@ export function apiUploadWithProgress<T = unknown>(
 
 /** ---------- Show Version API ---------- */
 
-export async function iterateShow(showId: number, payload: { change_note: string; name?: string; resource_ids?: number[] }) {
+export async function iterateShow(showId: number, payload: {
+  change_note: string;
+  name?: string;
+  resource_ids?: number[];
+  page_versions?: number[];
+  expected_latest_version_no?: number;
+}) {
   return api<{ show: import("./types").Show }>(`/api/shows/${showId}/iterate`, {
     method: "POST",
     json: payload,

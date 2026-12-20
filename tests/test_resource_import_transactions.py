@@ -298,6 +298,7 @@ class ResourceImportTransactionTests(unittest.TestCase):
         self.assertEqual(result["created"], 2)
         self.assertEqual(result["reused"], 1)
         self.assertEqual(result["resource_ids"][0], existing_id)
+        self.assertEqual(result["resource_versions"], [1, 1])
         self.assertEqual(self.count("resources"), 2)  # existing + one new page
         new_id = result["resource_ids"][1]
         self.assertEqual(
@@ -435,6 +436,7 @@ class ResourceImportTransactionTests(unittest.TestCase):
 
         self.assertEqual(result["iterated"], 1)
         self.assertEqual(result["resource_ids"], [existing_id])
+        self.assertEqual(result["resource_versions"], [2])
         self.assertEqual(self.count("resources"), 1)
         current = self.db.execute("SELECT current_version FROM resources WHERE id = ?", (existing_id,)).fetchone()[0]
         self.assertEqual(current, 2)

@@ -133,6 +133,63 @@ class ShowReviewTests(unittest.TestCase):
         self.assertEqual(result.status_code, 400, result.text)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM shows').fetchone()[0], 1)
 
+    def test_expected_latest_version_rejects_stale_and_historical_base_without_new_version(self):
+        response = self.client.post(
+            f'/api/shows/{self.show_id}/iterate',
+            json={'resource_ids': [self.extra], 'expected_latest_version_no': 1},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        latest_id = response.json()['show']['id']
+        before = self.db.execute('SELECT COUNT(*) FROM shows').fetchone()[0]
+
+        stale = self.client.post(
+            f'/api/shows/{self.show_id}/iterate',
+            json={'resource_ids': [self.own, self.extra], 'expected_latest_version_no': 1},
+        )
+        self.assertEqual(stale.status_code, 409, stale.text)
+        historical = self.client.post(
+            f'/api/shows/{self.show_id}/iterate',
+            json={'resource_ids': [self.extra], 'expected_latest_version_no': 2},
+        )
+        self.assertEqual(historical.status_code, 409, historical.text)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM shows').fetchone()[0], before)
+
+        fresh = self.client.post(
+            f'/api/shows/{latest_id}/iterate',
+            json={'resource_ids': [self.own, self.extra], 'expected_latest_version_no': 2},
+        )
+        self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.assertEqual(fresh.json()['show']['version_no'], 3)
+
+    def test_import_publish_uses_explicit_page_versions_and_allows_same_resource_ids(self):
+        self.upgrade_resource(self.own)
+        show_id = self.insert_show([self.own, self.extra])
+        mismatched = self.client.post(
+            f'/api/shows/{show_id}/iterate',
+            json={'resource_ids': [self.own, self.extra], 'page_versions': [2], 'expected_latest_version_no': 1},
+        )
+        self.assertEqual(mismatched.status_code, 400, mismatched.text)
+
+        response = self.client.post(
+            f'/api/shows/{show_id}/iterate',
+            json={
+                'resource_ids': [self.own, self.extra],
+                'page_versions': [2, 1],
+                'expected_latest_version_no': 1,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        new_id = response.json()['show']['id']
+        rows = self.db.execute(
+            'SELECT resource_id, version_no, is_hidden FROM show_resources WHERE show_id = ? ORDER BY sort_order',
+            (new_id,),
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(self.own, 2, 0), (self.extra, 1, 0)])
+        self.assertEqual(
+            self.db.execute('SELECT COUNT(*) FROM show_remarks WHERE show_id = ?', (new_id,)).fetchone()[0],
+            0,
+        )
+
     def test_content_iteration_keeps_pinned_versions_hidden_state_and_retained_notes(self):
         self.upgrade_resource(self.own)
         self.db.execute('UPDATE show_resources SET is_hidden = 1 WHERE resource_id = ?', (self.own,))

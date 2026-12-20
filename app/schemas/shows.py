@@ -82,6 +82,10 @@ class ShowIteratePayload(ShowPayload):
     change_note: str = Field(default="", max_length=5000)
     name: ShowName | None = None
     resource_ids: list[PositiveId] | None = Field(default=None, max_length=1000)
+    # 由导入确认页发布时，明确指定每页使用的版本，不沿用旧放映里的固定版本或隐藏状态。
+    page_versions: list[PositiveId] | None = Field(default=None, max_length=1000)
+    # 从合并导入页发布时带上开始时看到的最新版本号，避免覆盖别人刚发布的版本。
+    expected_latest_version_no: Annotated[int, Field(ge=1)] | None = None
 
 
 class ShowUpgradePayload(ShowPayload):

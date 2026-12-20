@@ -2,13 +2,16 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   ChevronLeft,
   ChevronRight,
   GitMerge,
   Loader2,
   Search,
+  UploadCloud,
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +28,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, mergeShow } from "@/lib/api";
+import { saveShowMergeImportContext } from "@/lib/show-merge-import";
 import type { Show } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -52,6 +56,7 @@ function firstPreview(show: Show) {
 }
 
 export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowMergeDialogProps) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
@@ -60,6 +65,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
   const [name, setName] = React.useState("");
   const [changeNote, setChangeNote] = React.useState("");
   const [confirmed, setConfirmed] = React.useState(false);
+  const [sourceMode, setSourceMode] = React.useState<"existing" | "upload">("existing");
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -79,6 +85,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
     setName(target.name);
     setChangeNote("");
     setConfirmed(false);
+    setSourceMode("existing");
   }, [open, target?.id, target?.name]);
 
   const { data, isLoading } = useQuery({
@@ -144,7 +151,28 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
     onError: (error: Error) => toast.error(error.message || "合并放映失败"),
   });
 
-  const canSubmit = !!selected && !!changeNote.trim() && confirmed && !mutation.isPending;
+  const canSubmit = sourceMode === "existing"
+    && !!selected && !!changeNote.trim() && confirmed && !mutation.isPending;
+
+  const goUpload = () => {
+    if (!target) return;
+    if (!changeNote.trim()) {
+      toast.error("请填写变更说明");
+      return;
+    }
+    if (!saveShowMergeImportContext({
+      targetId: target.id,
+      targetName: target.name,
+      expectedLatestVersionNo: target.version_no,
+      versionName: name.trim() || target.name,
+      changeNote: changeNote.trim(),
+    })) {
+      toast.error("无法保存本次合并信息，请检查浏览器存储后重试");
+      return;
+    }
+    onOpenChange(false);
+    navigate(`/resources/import?merge_target=${target.id}`);
+  };
 
   const selectSource = (show: Show) => {
     setSelected(show);
@@ -167,7 +195,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
             合并放映素材
           </DialogTitle>
           <DialogDescription>
-            把另一个放映的最新版本作为当前放映的下一版本。当前放映的名称、权限和标签保持不变；来源放映及其全部版本、分享链接会被删除。
+            选一份已有放映合并过来，或上传新内容替换为当前放映的下一版本。只有合并已有放映才会删除来源；当前放映的名称、权限和标签保持不变。
           </DialogDescription>
         </DialogHeader>
 
@@ -180,19 +208,48 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
 
           <section className="flex min-h-0 flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">1. 选择来源放映</h3>
-              <span className="text-xs text-muted-foreground">仅列出你有管理权限、且不属于当前版本系列的放映</span>
+              <h3 className="text-sm font-semibold">1. 选择内容来源</h3>
             </div>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                aria-label="搜索来源放映"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="搜索放映名称或主体"
-                className="h-9 pl-8"
-              />
+            <div role="group" aria-label="合并来源" className="grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={sourceMode === "existing"}
+                onClick={() => setSourceMode("existing")}
+                disabled={mutation.isPending}
+                className={cn(
+                  "rounded-lg border px-3 py-2.5 text-left transition",
+                  sourceMode === "existing" ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50",
+                )}
+              >
+                <span className="block text-sm font-medium">从已有放映选择</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">合并后删除来源放映</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={sourceMode === "upload"}
+                onClick={() => setSourceMode("upload")}
+                disabled={mutation.isPending}
+                className={cn(
+                  "rounded-lg border px-3 py-2.5 text-left transition",
+                  sourceMode === "upload" ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50",
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-sm font-medium"><UploadCloud className="h-3.5 w-3.5" />上传新内容</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">发布目标的新版本，不删除其他放映</span>
+              </button>
             </div>
+            {sourceMode === "existing" && <>
+              <p className="text-xs text-muted-foreground">仅列出你有管理权限、且不属于当前版本系列的放映</p>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  aria-label="搜索来源放映"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="搜索放映名称或主体"
+                  className="h-9 pl-8"
+                />
+              </div>
             <div className="min-h-[220px] overflow-hidden rounded-lg border">
               {isLoading ? (
                 <div className="flex h-[220px] items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -273,9 +330,21 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
                 </Button>
               </div>
             )}
+            </>}
+            {sourceMode === "upload" && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100">
+                <p className="font-medium">给《{target.name}》上传新内容并发布 v{target.version_no + 1}</p>
+                <p className="mt-1 text-xs leading-5">
+                  在新页面里上传 PPT 或重新选择单页素材。目标放映的当前版本和旧版本都会保留，也不会删除任何其他放映或来源。
+                </p>
+                <p className="mt-2 text-xs leading-5">
+                  上传的文件会按正常流程完成字体检测、渲染和重复检查；在确认导入时，这批页面会自动组成放映并发布为目标放映的下一个版本。目标原有页面不会从放映中删除；若查重时选择“覆盖已有素材”，会同步更新引用该页面的现有版本，请确认后再选。
+                </p>
+              </div>
+            )}
           </section>
 
-          {selected && (
+          {sourceMode === "existing" && selected && (
             <section className="space-y-3 rounded-lg border border-amber-300 bg-amber-50/70 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -317,25 +386,32 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
             </div>
           </section>
 
-          <label className="flex items-start gap-2 rounded-md border bg-background px-3 py-2 text-xs">
+          {sourceMode === "existing" && <label className="flex items-start gap-2 rounded-md border bg-background px-3 py-2 text-xs">
             <Checkbox
               checked={confirmed}
               onCheckedChange={(value) => setConfirmed(value === true)}
-              disabled={!selected || mutation.isPending}
+              disabled={sourceMode !== "existing" || !selected || mutation.isPending}
               className="mt-0.5"
             />
             <span>
               我确认删除来源放映及其全部版本、分享链接和置顶记录，并理解此操作不能恢复。
             </span>
-          </label>
+          </label>}
         </div>
 
         <DialogFooter className="shrink-0 border-t px-6 py-3">
           <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
-          <Button variant="destructive" disabled={!canSubmit} onClick={() => mutation.mutate()}>
-            {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-            确认合并并删除来源放映
-          </Button>
+          {sourceMode === "existing" ? (
+            <Button variant="destructive" disabled={!canSubmit} onClick={() => mutation.mutate()}>
+              {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              确认合并并删除来源放映
+            </Button>
+          ) : (
+            <Button onClick={goUpload} disabled={!changeNote.trim()}>
+              <ArrowRight className="h-4 w-4" />
+              下一步：填写版本信息
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

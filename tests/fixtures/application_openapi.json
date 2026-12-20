@@ -13533,6 +13533,34 @@
               }
             ],
             "title": "Resource Ids"
+          },
+          "page_versions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Versions"
+          },
+          "expected_latest_version_no": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Latest Version No"
           }
         },
         "additionalProperties": false,

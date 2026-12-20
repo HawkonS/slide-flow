@@ -308,6 +308,7 @@ def _commit_resource_import_sync(
     created_dirs: list[Path] = []
     uploaded_refs: list[str] = []
     resource_ids: list[int] = []
+    resource_versions: list[int] = []
     replaced_files: list[str] = []
     replaced_version_ids: list[int] = []
     try:
@@ -532,6 +533,7 @@ def _commit_resource_import_sync(
                     raise HTTPException(403, "迭代或覆盖已有素材需要管理权限")
             if action == "reuse":
                 resource_ids.append(int(target_id))
+                resource_versions.append(int(target["current_version"]))
                 db.execute(
                     "INSERT INTO resource_dedup_events (actor_id, action, resource_id, related_resource_id, details, created_at) VALUES (?, 'import_reuse', ?, NULL, ?, ?)",
                     (int(user["id"]), int(target_id), json.dumps({"session_id": session_id, "page": index}, ensure_ascii=False), now_iso()),
@@ -565,6 +567,7 @@ def _commit_resource_import_sync(
                     store_fingerprint(db, int(target_id), version_no, item["dhash"])
                 db.execute("DELETE FROM resource_text_fingerprints WHERE resource_id = ?", (int(target_id),))
                 resource_ids.append(int(target_id))
+                resource_versions.append(version_no)
                 iterated_count += 1
                 continue
             if action == "overwrite":
@@ -589,6 +592,7 @@ def _commit_resource_import_sync(
                     store_fingerprint(db, int(target_id), int(current["version_no"]), item["dhash"])
                 db.execute("DELETE FROM resource_text_fingerprints WHERE resource_id = ?", (int(target_id),))
                 resource_ids.append(int(target_id))
+                resource_versions.append(int(current["version_no"]))
                 overwritten_count += 1
                 continue
 
@@ -603,6 +607,7 @@ def _commit_resource_import_sync(
             )
             resource_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
             resource_ids.append(resource_id)
+            resource_versions.append(1)
             set_entity_tags(
                 db,
                 relation_table="resource_tags",
@@ -634,6 +639,7 @@ def _commit_resource_import_sync(
 
         result = {
             "resource_ids": resource_ids,
+            "resource_versions": resource_versions,
             "created": len(resource_ids),
             "reused": reused_count,
             "iterated": iterated_count,

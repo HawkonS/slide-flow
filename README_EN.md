@@ -31,7 +31,7 @@ It ships as one web service (asset, template, font and show libraries in the fro
 
 - Single-slide asset library: font detection and image rendering run asynchronously after upload; confirmation can optionally assemble the pages into a new show, and the task can be resumed after closing the page. An asset's full version history can also be merged into another selected asset, removing the current asset.
 - Automatic page titles: single-page imports prefer each slide's title placeholder, then the top-left title area or a layout's static title, and let you edit every page before confirming.
-- Show library: assemble slides into a show with editing, version iteration, downloads and watermarking; another show's latest version can be merged in as the current show's next version (the source show is deleted).
+- Show library: assemble slides into a show with editing, version iteration, downloads and watermarking. Merging can take another show's latest version (the source show is deleted), or upload new content into the single-page import flow. Confirming that import automatically assembles the pages into the target show's next version. Replacement preserves the target's old versions and never deletes another show.
 - Templates and fonts: templates are grouped by subject or series and filterable on several dimensions; the font library supports upload, preview, embedding and missing-font detection.
 - Access control: roles combined with scopes, where visible, downloadable and manageable are three separate boundaries.
 - Controlled sharing: assets have their own detail URL, and share links carry an expiry, are revocable, and never grant download rights.

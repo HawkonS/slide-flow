@@ -51,15 +51,38 @@ def iterate_show(
     row = _show_row(db, show_id)
     if not can_manage_show(db, row, user):
         raise HTTPException(403, "无管理权限")
+    if payload.expected_latest_version_no is not None:
+        latest = _show_series_latest(db, row)
+        if (
+            int(latest["id"]) != int(row["id"])
+            or int(latest["version_no"]) != payload.expected_latest_version_no
+        ):
+            raise HTTPException(409, "放映已有新版本，请重新载入后再发布")
     existing_ids = {int(item[0]) for item in db.execute(
         "SELECT resource_id FROM show_resources WHERE show_id = ?", (show_id,),
     )}
-    if payload.resource_ids is None or set(payload.resource_ids) == existing_ids:
+    if payload.resource_ids is None:
         raise HTTPException(400, "页面内容未变化；调整顺序请使用保存播放顺序")
-    for resource_id in set(payload.resource_ids) - existing_ids:
-        resource = db.execute("SELECT * FROM resources WHERE id = ? AND deleted_at IS NULL", (resource_id,)).fetchone()
-        if resource is None or not can_view_resource(db, resource, user):
-            raise HTTPException(403, "部分新增素材不可访问，请重新选择")
+    if payload.page_versions is not None:
+        if len(payload.page_versions) != len(payload.resource_ids):
+            raise HTTPException(400, "页面版本列表与页面数量不一致")
+        for resource_id, version_no in zip(payload.resource_ids, payload.page_versions):
+            resource = db.execute("SELECT * FROM resources WHERE id = ? AND deleted_at IS NULL", (resource_id,)).fetchone()
+            if resource is None or not can_view_resource(db, resource, user):
+                raise HTTPException(403, "部分导入页面不可访问，请重新选择")
+            version = db.execute(
+                "SELECT png_path, deleted_at FROM resource_versions WHERE resource_id = ? AND version_no = ?",
+                (resource_id, version_no),
+            ).fetchone()
+            if version is None or version["deleted_at"] or not version["png_path"]:
+                raise HTTPException(409, "导入页面版本已失效，请重新导入")
+    else:
+        if set(payload.resource_ids) == existing_ids:
+            raise HTTPException(400, "页面内容未变化；调整顺序请使用保存播放顺序")
+        for resource_id in set(payload.resource_ids) - existing_ids:
+            resource = db.execute("SELECT * FROM resources WHERE id = ? AND deleted_at IS NULL", (resource_id,)).fetchone()
+            if resource is None or not can_view_resource(db, resource, user):
+                raise HTTPException(403, "部分新增素材不可访问，请重新选择")
     series_id = row["series_id"]
     max_ver_row = db.execute("SELECT MAX(version_no) FROM shows WHERE series_id = ?", (series_id,)).fetchone()
     max_version = int(max_ver_row[0]) if max_ver_row[0] is not None else 0
@@ -104,21 +127,27 @@ def iterate_show(
     ).fetchall()
     existing = {int(sr["resource_id"]): sr for sr in existing_rows}
     for index, rid in enumerate(payload.resource_ids):
-        previous = existing.get(rid)
-        version_no = int(previous["version_no"]) if previous else int(db.execute(
-            "SELECT current_version FROM resources WHERE id = ?", (rid,),
-        ).fetchone()[0])
+        if payload.page_versions is not None:
+            version_no = int(payload.page_versions[index])
+            is_hidden = 0
+        else:
+            previous = existing.get(rid)
+            version_no = int(previous["version_no"]) if previous else int(db.execute(
+                "SELECT current_version FROM resources WHERE id = ?", (rid,),
+            ).fetchone()[0])
+            is_hidden = int(previous["is_hidden"]) if previous else 0
         db.execute(
             "INSERT INTO show_resources (show_id, resource_id, version_no, sort_order, is_hidden) VALUES (?, ?, ?, ?, ?)",
-            (new_show_id, rid, version_no, index, int(previous["is_hidden"]) if previous else 0),
+            (new_show_id, rid, version_no, index, is_hidden),
         )
-    db.execute(
-        """INSERT INTO show_remarks (show_id, resource_id, user_id, content_html, updated_at)
-        SELECT ?, rm.resource_id, rm.user_id, rm.content_html, rm.updated_at
-        FROM show_remarks rm JOIN show_resources sr ON sr.show_id = ? AND sr.resource_id = rm.resource_id
-        WHERE rm.show_id = ?""",
-        (new_show_id, new_show_id, show_id),
-    )
+    if payload.page_versions is None:
+        db.execute(
+            """INSERT INTO show_remarks (show_id, resource_id, user_id, content_html, updated_at)
+            SELECT ?, rm.resource_id, rm.user_id, rm.content_html, rm.updated_at
+            FROM show_remarks rm JOIN show_resources sr ON sr.show_id = ? AND sr.resource_id = rm.resource_id
+            WHERE rm.show_id = ?""",
+            (new_show_id, new_show_id, show_id),
+        )
     db.commit()
     return {"show": _serialize_show(db, _show_row(db, new_show_id), user)}
 

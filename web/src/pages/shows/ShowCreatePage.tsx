@@ -10,6 +10,7 @@ import {
   CircleHelp,
   Save,
   Trash2,
+  UploadCloud,
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -18,6 +19,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/common/PageHeader";
 import { PageOrderGrid } from "@/components/show/PageOrderGrid";
 import { ResourcePicker, type PickerResource } from "@/components/show/ResourcePicker";
+import { ShowUploadImportDialog } from "@/components/show/ShowUploadImportDialog";
 import { TagInput } from "@/components/resource/TagInput";
 import { UserPicker } from "@/components/resource/UserPicker";
 import { useMetadataTagOptions } from "@/components/resource/MetadataTagSelect";
@@ -165,6 +167,7 @@ export function ShowCreatePage() {
   const [urlImportText, setUrlImportText] = React.useState("");
   const [urlImportItems, setUrlImportItems] = React.useState<UrlImportItem[]>([]);
   const [urlImporting, setUrlImporting] = React.useState(false);
+  const [uploadOpen, setUploadOpen] = React.useState(false);
   const urlImportRequestRef = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => urlImportRequestRef.current?.abort(), []);
 
@@ -626,7 +629,13 @@ export function ShowCreatePage() {
               <div>
                 <h2 className="text-base font-semibold">选择单页素材</h2>
               </div>
-              <span className="shrink-0 text-sm text-muted-foreground">已选 {resourceIds.length} 页</span>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <span className="shrink-0 text-sm text-muted-foreground">已选 {resourceIds.length} 页</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => setUploadOpen(true)}>
+                  <UploadCloud className="h-4 w-4" />
+                  上传新文件
+                </Button>
+              </div>
             </div>
             <ResourcePicker
               value={resourceIds}
@@ -723,6 +732,32 @@ export function ShowCreatePage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ShowUploadImportDialog
+        open={uploadOpen}
+        onOpenChange={setUploadOpen}
+        onImported={(pages) => {
+          setResourceCache((current) => {
+            const next = { ...current };
+            for (const page of pages) {
+              next[page.id] = { id: page.id, name: page.name, tags: "", preview_url: null };
+            }
+            return next;
+          });
+          setResourceIds((current) => {
+            const next = [...current];
+            const selected = new Set(current);
+            for (const page of pages) {
+              if (!selected.has(page.id)) {
+                selected.add(page.id);
+                next.push(page.id);
+              }
+            }
+            return next;
+          });
+          toast.success(`已导入并选中 ${pages.length} 页，可继续调整播放顺序`);
+        }}
+      />
 
       <footer className="sticky bottom-0 z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background py-3">
         <span className="text-xs text-muted-foreground">
