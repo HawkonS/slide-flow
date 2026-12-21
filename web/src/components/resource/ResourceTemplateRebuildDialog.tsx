@@ -1,6 +1,5 @@
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Search } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -14,10 +13,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TitleTemplatePickerDialog } from "@/components/resource/TitleTemplatePickerDialog";
 import { api, apiNdjson } from "@/lib/api";
 import { parsePreviewRenderEvent } from "@/lib/resourceImportStream";
 import type { TemplateItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
 export interface TemplateRebuildTarget {
   resource_id: number;
@@ -51,9 +50,8 @@ export function ResourceTemplateRebuildDialog({
   onCompleted,
 }: ResourceTemplateRebuildDialogProps) {
   const [rows, setRows] = React.useState<TemplateRebuildTarget[]>([]);
-  const [templates, setTemplates] = React.useState<TemplateItem[]>([]);
-  const [selectedTemplateId, setSelectedTemplateId] = React.useState<number | null>(null);
-  const [search, setSearch] = React.useState("");
+  const [selectedTemplate, setSelectedTemplate] = React.useState<TemplateItem | null>(null);
+  const [templatePickerOpen, setTemplatePickerOpen] = React.useState(false);
   const [phase, setPhase] = React.useState<"setup" | "previews">("setup");
   const [previews, setPreviews] = React.useState<Record<number, PreviewState>>({});
   const [running, setRunning] = React.useState(false);
@@ -61,13 +59,8 @@ export function ResourceTemplateRebuildDialog({
   const sessionsRef = React.useRef<Set<string>>(new Set());
   const abortRef = React.useRef<AbortController | null>(null);
   const wasOpenRef = React.useRef(false);
-
-  const templatesQuery = useQuery({
-    queryKey: ["templates", "title-governance-rebuild"],
-    queryFn: () => api<{ items: TemplateItem[] }>("/api/templates", { params: { page_size: 500 } }),
-    enabled: open,
-    staleTime: 60_000,
-  });
+  const mountedRef = React.useRef(true);
+  const submittingRef = React.useRef(false);
 
   React.useEffect(() => {
     if (!open) {
@@ -77,17 +70,13 @@ export function ResourceTemplateRebuildDialog({
     if (wasOpenRef.current) return;
     wasOpenRef.current = true;
     setRows(targets.map((target) => ({ ...target, title: target.title.trim() })));
-    setSelectedTemplateId(null);
-    setSearch("");
+    setSelectedTemplate(null);
+    setTemplatePickerOpen(false);
     setPhase("setup");
     setPreviews({});
     setRunning(false);
     setSubmitting(false);
   }, [open, targets]);
-
-  React.useEffect(() => {
-    if (templatesQuery.data?.items) setTemplates(templatesQuery.data.items);
-  }, [templatesQuery.data]);
 
   const releaseSessions = React.useCallback(() => {
     for (const sessionId of sessionsRef.current) {
@@ -96,9 +85,13 @@ export function ResourceTemplateRebuildDialog({
     sessionsRef.current.clear();
   }, []);
 
-  React.useEffect(() => () => {
-    abortRef.current?.abort();
-    releaseSessions();
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      if (!submittingRef.current) releaseSessions();
+    };
   }, [releaseSessions]);
 
   const updatePreview = (resourceId: number, change: Partial<PreviewState>) => {
@@ -112,7 +105,7 @@ export function ResourceTemplateRebuildDialog({
   };
 
   const generatePreviews = async () => {
-    if (!selectedTemplateId) {
+    if (!selectedTemplate) {
       toast.error("请先选择一个标准模板");
       return;
     }
@@ -142,13 +135,16 @@ export function ResourceTemplateRebuildDialog({
           supported: boolean; session_id?: string; message?: string;
         }>(`/api/resources/${row.resource_id}/title-sync/preview`, {
           method: "POST",
-          signal: controller.signal,
-          json: { name: title, template_id: selectedTemplateId, rebuild_from_template: true },
+          json: { name: title, template_id: selectedTemplate.id, rebuild_from_template: true },
         });
         if (!prepared.supported || !prepared.session_id) {
           throw new Error(prepared.message || "该标准模板暂不支持生成页面");
         }
         const sessionId = prepared.session_id;
+        if (controller.signal.aborted) {
+          await api(`/api/resource-import/${sessionId}`, { method: "DELETE" }).catch(() => undefined);
+          break;
+        }
         sessionsRef.current.add(sessionId);
         updatePreview(row.resource_id, { sessionId, message: "正在生成新页面预览…" });
         let previewUrl: string | null = null;
@@ -174,6 +170,7 @@ export function ResourceTemplateRebuildDialog({
       }
     }
     if (!controller.signal.aborted) setRunning(false);
+    else releaseSessions();
   };
 
   const submitReplacements = async () => {
@@ -183,6 +180,7 @@ export function ResourceTemplateRebuildDialog({
       return;
     }
     setSubmitting(true);
+    submittingRef.current = true;
     let replaced = 0;
     let failed = 0;
     for (const row of successful) {
@@ -194,6 +192,7 @@ export function ResourceTemplateRebuildDialog({
         sessionsRef.current.delete(preview.sessionId);
         updatePreview(row.resource_id, { committed: true, committing: false });
         replaced += 1;
+        if (!mountedRef.current) break;
       } catch (error) {
         failed += 1;
         updatePreview(row.resource_id, {
@@ -201,8 +200,13 @@ export function ResourceTemplateRebuildDialog({
         });
       }
     }
-    setSubmitting(false);
     if (replaced > 0) onCompleted();
+    submittingRef.current = false;
+    setSubmitting(false);
+    if (!mountedRef.current) {
+      releaseSessions();
+      return;
+    }
     if (failed === 0) {
       toast.success(`已用标准模板原位重做 ${replaced} 页，并保留旧版本`);
       releaseSessions();
@@ -220,24 +224,20 @@ export function ResourceTemplateRebuildDialog({
     if (!nextOpen) {
       abortRef.current?.abort();
       releaseSessions();
+      setTemplatePickerOpen(false);
     }
     onOpenChange(nextOpen);
   };
 
-  const available = templates.filter((template) => (
-    !search.trim()
-    || template.name.toLowerCase().includes(search.trim().toLowerCase())
-    || (template.subject || "").toLowerCase().includes(search.trim().toLowerCase())
-    || (template.series || "").toLowerCase().includes(search.trim().toLowerCase())
-  ));
   const readyPreviews = rows.filter((row) => previews[row.resource_id]?.status === "ready" && previews[row.resource_id]?.loaded);
   const failedPreviews = rows.filter((row) => previews[row.resource_id]?.status === "error");
   const uncommittedReady = readyPreviews.filter((row) => !previews[row.resource_id]?.committed);
   const allReadyCommitted = readyPreviews.length > 0 && uncommittedReady.length === 0;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="flex max-h-[min(900px,94vh)] max-w-5xl flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="flex max-h-[min(920px,94vh)] max-w-5xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b px-6 py-4">
           <DialogTitle>标准模板原位重做</DialogTitle>
           <DialogDescription>
@@ -269,32 +269,31 @@ export function ResourceTemplateRebuildDialog({
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-sm font-semibold">2. 选择一个标准模板</h3>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索标准模板" className="h-9 pl-8" disabled={phase === "previews"} />
+            <h3 className="text-base font-semibold">2. 标题样式模板 <span className="text-destructive">*</span></h3>
+            <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/20 p-3">
+              {selectedTemplate ? (
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="h-14 w-24 shrink-0 overflow-hidden rounded border bg-background">
+                    {selectedTemplate.preview_url ? (
+                      <img src={selectedTemplate.preview_url} alt="" className="h-full w-full object-contain" />
+                    ) : (
+                      <span className="flex h-full items-center justify-center text-xs text-muted-foreground">无预览</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{selectedTemplate.name}</p>
+                    <p className="mt-1 truncate text-xs text-muted-foreground">
+                      {[selectedTemplate.subject, selectedTemplate.series, selectedTemplate.platform, selectedTemplate.ratio].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">还没有选择标准模板</p>
+              )}
+              <Button type="button" variant="outline" size="sm" className="shrink-0" disabled={phase === "previews"} onClick={() => setTemplatePickerOpen(true)}>
+                {selectedTemplate ? "更换模板" : "选择模板"}
+              </Button>
             </div>
-            {templatesQuery.isLoading ? <p className="py-6 text-center text-sm text-muted-foreground"><Loader2 className="mr-1 inline h-4 w-4 animate-spin" />加载标准模板…</p>
-              : templatesQuery.isError ? <p role="alert" className="text-sm text-destructive">标准模板加载失败</p>
-                : available.length === 0 ? <p className="text-sm text-muted-foreground">没有可用的标准模板</p>
-                  : (
-                    <div className="grid max-h-64 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-                      {available.map((template) => (
-                        <button
-                          key={template.id}
-                          type="button"
-                          disabled={phase === "previews"}
-                          onClick={() => setSelectedTemplateId(template.id)}
-                          aria-pressed={selectedTemplateId === template.id}
-                          aria-label={`选择标准模板 ${template.name}`}
-                          className={cn("overflow-hidden rounded-md border text-left transition disabled:cursor-not-allowed", selectedTemplateId === template.id ? "border-primary ring-2 ring-primary/25" : "hover:border-primary/40")}
-                        >
-                          <div className="aspect-video bg-muted">{template.preview_url ? <img src={template.preview_url} alt="" className="h-full w-full object-contain" /> : <span className="flex h-full items-center justify-center text-xs text-muted-foreground">无预览</span>}</div>
-                          <p className="truncate px-2 py-1.5 text-xs font-medium" title={template.name}>{template.name}</p>
-                        </button>
-                      ))}
-                    </div>
-                  )}
           </section>
 
           {phase === "previews" && (
@@ -348,7 +347,7 @@ export function ResourceTemplateRebuildDialog({
           {phase === "setup" ? (
             <>
               <Button type="button" variant="outline" disabled={running} onClick={() => close(false)}>取消</Button>
-              <Button type="button" disabled={running || !selectedTemplateId || rows.some((row) => !row.title.trim())} onClick={() => void generatePreviews()}>
+              <Button type="button" disabled={running || !selectedTemplate || rows.some((row) => !row.title.trim())} onClick={() => void generatePreviews()}>
                 <RefreshCw className="h-4 w-4" />生成替换预览
               </Button>
             </>
@@ -364,5 +363,15 @@ export function ResourceTemplateRebuildDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <TitleTemplatePickerDialog
+      open={templatePickerOpen}
+      onOpenChange={setTemplatePickerOpen}
+      selectedId={selectedTemplate?.id ?? null}
+      onSelect={(template) => {
+        setSelectedTemplate(template);
+        setTemplatePickerOpen(false);
+      }}
+    />
+    </>
   );
 }

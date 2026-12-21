@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Type,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -20,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ResourceTemplateRebuildDialog } from "@/components/resource/ResourceTemplateRebuildDialog";
+import { ResourceTitleCorrectionDialog } from "@/components/resource/ResourceTitleCorrectionDialog";
 import {
   Dialog,
   DialogContent,
@@ -71,16 +73,6 @@ const FLAG_LABELS: Record<string, string> = {
   duplicate_candidate_title: "多页提取出相同标题",
 };
 
-const STATUS_LABELS: Record<string, string> = {
-  same: "已一致",
-  no_source: "缺少源文件",
-  no_title: "无标题",
-  no_title_or_unreadable: "无标题或无法读取",
-  unexpected_slide_count: "不是单页",
-  storage_error: "存储读取失败",
-  extract_error: "提取失败",
-};
-
 type FilterMode = "pending" | "confirmed" | "ignored" | "applied" | "same";
 const PAGE_SIZE = 12;
 const QUERY_KEY = ["resource-title-governance", "latest"] as const;
@@ -103,6 +95,8 @@ export function ResourceTitleGovernancePage() {
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [batchConfirmOpen, setBatchConfirmOpen] = React.useState(false);
   const [rebuildOpen, setRebuildOpen] = React.useState(false);
+  const [correctionItem, setCorrectionItem] = React.useState<GovernanceItem | null>(null);
+  const [restartConfirmOpen, setRestartConfirmOpen] = React.useState(false);
   const [selectedPending, setSelectedPending] = React.useState<Set<number>>(() => new Set());
   const [decidingId, setDecidingId] = React.useState<number | null>(null);
 
@@ -116,6 +110,21 @@ export function ResourceTitleGovernancePage() {
   });
   const run = query.data?.run ?? null;
   const items = run?.items ?? [];
+
+  const applyRunIfCurrent = (nextRun: GovernanceRun): boolean => {
+    const cached = queryClient.getQueryData<{ run: GovernanceRun | null }>(QUERY_KEY)?.run;
+    if (cached && cached.id !== nextRun.id) return false;
+    queryClient.setQueryData(QUERY_KEY, { run: nextRun });
+    return true;
+  };
+
+  const invalidateResourceCaches = () => {
+    void queryClient.invalidateQueries({ queryKey: ["resources"] });
+    void queryClient.invalidateQueries({ queryKey: ["resource-detail"] });
+    void queryClient.invalidateQueries({ queryKey: ["resource"] });
+    void queryClient.invalidateQueries({ queryKey: ["home", "stats"] });
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+  };
 
   React.useEffect(() => {
     if (run?.id && run.status === "ready") {
@@ -159,7 +168,7 @@ export function ResourceTitleGovernancePage() {
     }),
     onMutate: (input) => setDecidingId(input.resourceId),
     onSuccess: (result, input) => {
-      queryClient.setQueryData(QUERY_KEY, { run: result.run });
+      if (!applyRunIfCurrent(result.run)) return;
       const updated = result.run.items.find((item) => item.resource_id === input.resourceId);
       if (updated && candidate(updated)) {
         setDrafts((current) => ({
@@ -182,24 +191,29 @@ export function ResourceTitleGovernancePage() {
     mutationFn: async (input: { action: "confirm" | "ignore"; items: Array<{ resource_id: number; name?: string }> }) => {
       let lastRun: GovernanceRun | null = null;
       let processed = 0;
+      const processedIds: number[] = [];
       try {
         for (let offset = 0; offset < input.items.length; offset += 500) {
+          const chunk = input.items.slice(offset, offset + 500);
           const part = await api<{ run: GovernanceRun }>(`/api/resource-governance/title-runs/${run?.id}/items/bulk`, {
             method: "POST",
-            json: { action: input.action, items: input.items.slice(offset, offset + 500) },
+            json: { action: input.action, items: chunk },
           });
           lastRun = part.run;
-          processed += Math.min(500, input.items.length - offset);
+          processed += chunk.length;
+          processedIds.push(...chunk.map((entry) => entry.resource_id));
+          queryClient.setQueryData(QUERY_KEY, { run: part.run });
+          setSelectedPending((current) => new Set([...current].filter((id) => !processedIds.includes(id))));
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : "批量操作失败";
-        throw new Error(processed > 0 ? `已处理 ${processed}/${input.items.length} 条后失败：${message}` : message);
+        throw new Error(processed > 0 ? `已处理 ${processed}/${input.items.length} 条，其余失败：${message}` : message);
       }
       if (!lastRun) throw new Error("没有可处理的条目");
       return { run: lastRun };
     },
     onSuccess: (result, input) => {
-      queryClient.setQueryData(QUERY_KEY, { run: result.run });
+      if (!applyRunIfCurrent(result.run)) return;
       setSelectedPending(new Set());
       setBatchConfirmOpen(false);
       toast.success(input.action === "confirm" ? `已确认所选 ${input.items.length} 条名称` : `已忽略所选 ${input.items.length} 条结果`);
@@ -211,19 +225,42 @@ export function ResourceTitleGovernancePage() {
   });
 
   const applyMutation = useMutation({
-    mutationFn: (resourceIds: number[]) => api<{ applied: number[]; run: GovernanceRun }>(
-      `/api/resource-governance/title-runs/${run?.id}/apply`,
-      { method: "POST", json: { resource_ids: resourceIds } },
-    ),
+    mutationFn: async (resourceIds: number[]) => {
+      let lastRun: GovernanceRun | null = null;
+      const applied: number[] = [];
+      let processed = 0;
+      try {
+        for (let offset = 0; offset < resourceIds.length; offset += 500) {
+          const chunk = resourceIds.slice(offset, offset + 500);
+          const part = await api<{ applied: number[]; run: GovernanceRun }>(
+            `/api/resource-governance/title-runs/${run?.id}/apply`,
+            { method: "POST", json: { resource_ids: chunk } },
+          );
+          lastRun = part.run;
+          applied.push(...part.applied);
+          processed += chunk.length;
+          queryClient.setQueryData(QUERY_KEY, { run: part.run });
+          void queryClient.invalidateQueries({ queryKey: ["resources"] });
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "应用名称失败";
+        throw new Error(processed > 0 ? `已应用 ${processed}/${resourceIds.length} 条，其余失败：${message}` : message);
+      }
+      if (!lastRun) throw new Error("没有可应用的条目");
+      return { applied, run: lastRun };
+    },
     onSuccess: (result) => {
-      queryClient.setQueryData(QUERY_KEY, { run: result.run });
+      if (!applyRunIfCurrent(result.run)) return;
       setConfirmOpen(false);
       setFilter("applied");
       setPage(1);
-      void queryClient.invalidateQueries({ queryKey: ["resources"] });
+      invalidateResourceCaches();
       toast.success(`已将 ${result.applied.length} 个已确认名称应用到素材`);
     },
-    onError: (error: Error) => toast.error(error.message || "应用名称失败"),
+    onError: (error: Error) => {
+      invalidateResourceCaches();
+      toast.error(error.message || "应用名称失败");
+    },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
     },
@@ -266,10 +303,24 @@ export function ResourceTitleGovernancePage() {
   const batchReviewCount = batchConfirmationItems.filter((entry) => entry.item.needs_review).length;
   const working = run?.status === "queued" || run?.status === "running";
   const progress = run && run.total > 0 ? Math.min(100, Math.round((run.completed / run.total) * 100)) : 0;
-  const canStart = !startMutation.isPending && !query.isFetching && !working;
+  const hasUnappliedWork = items.some((item) => !item.applied_at && (
+    item.decision !== "pending"
+    || (candidate(item) && (drafts[item.resource_id] ?? canonicalConfirmedName(item)) !== canonicalConfirmedName(item))
+  ));
+  const canStart = !startMutation.isPending && !decideMutation.isPending && !bulkDecisionMutation.isPending
+    && !applyMutation.isPending && !query.isFetching && !query.isError && !working;
+
+  const requestStartExtraction = () => {
+    if (hasUnappliedWork) setRestartConfirmOpen(true);
+    else startMutation.mutate();
+  };
 
   React.useEffect(() => {
     setPage(1);
+  }, [filter, search]);
+
+  React.useEffect(() => {
+    setSelectedPending(new Set());
   }, [filter, search]);
 
   React.useEffect(() => {
@@ -296,47 +347,45 @@ export function ResourceTitleGovernancePage() {
     decideMutation.mutate({ resourceId: item.resource_id, action, name });
   };
 
-  const renderDecision = (item: GovernanceItem) => {
-    if (item.applied_at) return <Badge><CheckCircle2 className="h-3 w-3" />已应用</Badge>;
-    if (!candidate(item)) return <Badge variant="outline">{STATUS_LABELS[item.status] ?? item.status}</Badge>;
-    if (item.decision === "confirmed") return <Badge><Check className="h-3 w-3" />已确认</Badge>;
-    if (item.decision === "ignored") return <Badge variant="outline"><EyeOff className="h-3 w-3" />已忽略</Badge>;
-    return item.needs_review
-      ? <Badge variant="destructive">需要你确认</Badge>
-      : <Badge variant="secondary">待确认</Badge>;
-  };
-
   return (
     <div className="page-shell">
-      <div data-scroll-region="title-governance" className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 sm:space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div data-scroll-region="title-governance" className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2">
           <Button variant="ghost" size="icon" className="h-9 w-9 shrink-0" aria-label="返回单页素材" asChild>
             <Link to="/resources"><ArrowLeft className="h-4 w-4" /></Link>
           </Button>
-          <h1 className="page-title">名称提取</h1>
-          {run?.status === "ready" && <Badge variant="outline">{run.total} 个素材</Badge>}
+          <div className="min-w-0 pt-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="page-title">名称提取</h1>
+              {run?.status === "ready" && <Badge variant="outline">{run.total} 个素材</Badge>}
+            </div>
+            <p className="mt-1 max-w-3xl text-sm leading-5 text-muted-foreground">
+              对照页面预览，逐条确认、纠正或忽略提取出的标题。只有“已确认”的名称会写入素材。
+            </p>
+          </div>
         </div>
-        <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5" disabled={!canStart} onClick={() => startMutation.mutate()}>
+        <Button type="button" variant="outline" size="sm" className="h-8 shrink-0 gap-1.5" disabled={!canStart} onClick={requestStartExtraction}>
           <RefreshCw className={cn("h-3.5 w-3.5", (startMutation.isPending || working) && "animate-spin")} />
           {run ? "重新提取" : "开始提取"}
         </Button>
       </header>
 
-      <p className="text-sm text-muted-foreground">
-        对照页面预览检查提取出的标题。你可以修改拟用名称后确认，或忽略不需要处理的结果；只有“已确认”的名称会写入素材。
-      </p>
-
       {query.isLoading && (
         <div className="flex items-center justify-center gap-2 rounded-lg border p-12 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />加载治理记录…</div>
       )}
-      {query.isError && <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">名称提取记录加载失败，请稍后重试。</div>}
+      {query.isError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          <span>名称提取记录加载失败，请稍后重试。</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void query.refetch()} disabled={query.isFetching}>重新加载</Button>
+        </div>
+      )}
       {!query.isLoading && !query.isError && !run && (
         <section className="flex flex-col items-center gap-3 rounded-lg border bg-card px-6 py-14 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary"><FileText className="h-6 w-6" /></span>
           <h2 className="text-base font-semibold">提取页面标题，逐条对照预览后确认</h2>
           <p className="max-w-xl text-sm text-muted-foreground">系统只给出建议名称并标记风险。每条结果都需要你查看预览后确认或忽略，不会自动确认。</p>
-          <Button type="button" onClick={() => startMutation.mutate()} disabled={startMutation.isPending}>
+          <Button type="button" onClick={requestStartExtraction} disabled={startMutation.isPending}>
             {startMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}开始名称提取
           </Button>
         </section>
@@ -354,42 +403,53 @@ export function ResourceTitleGovernancePage() {
       {run?.status === "failed" && (
         <section role="alert" className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
           <p className="font-medium">名称提取失败：{run.error_message || "请重新尝试"}</p>
-          <Button type="button" variant="outline" size="sm" onClick={() => startMutation.mutate()} disabled={startMutation.isPending}>重新提取</Button>
+          <Button type="button" variant="outline" size="sm" onClick={requestStartExtraction} disabled={startMutation.isPending}>重新提取</Button>
         </section>
       )}
 
-      {run?.status === "ready" && (
+      {run?.status === "ready" && !query.isError && (
         <>
-          <section className="grid gap-2 sm:grid-cols-3 xl:grid-cols-5" aria-label="提取结果分类">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={filter === tab.id}
-                onClick={() => setFilter(tab.id)}
-                className={cn("rounded-lg border p-3 text-left transition", filter === tab.id ? "border-primary/40 bg-primary/5" : "bg-card hover:bg-muted/40")}
-              >
-                <span className="text-xs text-muted-foreground">{tab.label}</span>
-                <span className="mt-1 block text-2xl font-semibold tabular-nums">{tab.count}</span>
-              </button>
-            ))}
-          </section>
-
-          <section className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px] flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索原名称、提取标题或已确认名称" className="h-9 pl-8" aria-label="搜索名称提取结果" />
+          <section className="overflow-hidden rounded-xl border bg-card shadow-sm">
+            <div className="flex flex-wrap items-center gap-3 border-b bg-muted/20 px-4 py-3">
+              <div role="group" aria-label="提取结果分类" className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/70 p-1">
+                {tabs.map((tab) => {
+                  const active = filter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setFilter(tab.id)}
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors",
+                        active ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <span>{tab.label}</span>
+                      <span className={cn("min-w-5 rounded-full px-1.5 py-0.5 text-center text-[11px] tabular-nums", active ? "bg-primary/10 text-primary" : "text-muted-foreground/80")}>{tab.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="relative min-w-[220px] flex-1 sm:ml-auto sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索原名称、提取标题或已确认名称" className="h-9 bg-background pl-8" aria-label="搜索名称提取结果" />
+              </div>
             </div>
-          </section>
-          {filter === "pending" && pending.length > 0 && (
-            <section className="space-y-2 rounded-lg border bg-card p-3">
-              <p className="text-xs text-muted-foreground">所有提取结果都保持待确认。可以逐条处理，也可以勾选多条后批量确认或忽略。</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted-foreground">已选 {selectedPendingItems.length} / 待确认 {pending.length}</span>
+
+            {filter === "pending" && pending.length > 0 && (
+              <div className={cn(
+                "flex flex-wrap items-center gap-1.5 border-b px-4 py-2",
+                selectedPendingItems.length > 0 ? "bg-primary/[0.035]" : "bg-background",
+              )}>
+                <span className="mr-1 text-xs text-muted-foreground">
+                  已选 <span className="font-medium tabular-nums text-foreground">{selectedPendingItems.length}</span> / {pending.length}
+                </span>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
+                  className="h-7 px-2 text-xs"
                   onClick={() => setSelectedPending(new Set(pageRows.filter((item) => item.decision === "pending").map((item) => item.resource_id)))}
                   disabled={pageRows.length === 0}
                 >
@@ -397,76 +457,70 @@ export function ResourceTitleGovernancePage() {
                 </Button>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
+                  className="h-7 px-2 text-xs"
                   onClick={() => setSelectedPending(new Set(filtered.filter((item) => item.decision === "pending").map((item) => item.resource_id)))}
                   disabled={filtered.length === 0}
                 >
                   {normalizedSearch ? "选择搜索结果" : "全选待确认"}（{filtered.length}）
                 </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={selectedPendingItems.length === 0} onClick={() => setSelectedPending(new Set())}>清空选择</Button>
-                <span className="hidden flex-1 xl:block" />
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={selectedPendingItems.length === 0 || bulkDecisionMutation.isPending}
-                  onClick={() => setBatchConfirmOpen(true)}
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  确认所选{selectedPendingItems.length > 0 ? `（${selectedPendingItems.length}）` : ""}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={selectedPendingItems.length === 0 || bulkDecisionMutation.isPending}
-                  onClick={() => bulkDecisionMutation.mutate({
-                    action: "ignore",
-                    items: selectedPendingItems.map((item) => ({ resource_id: item.resource_id })),
-                  })}
-                >
-                  <EyeOff className="h-3.5 w-3.5" />
-                  忽略所选{selectedPendingItems.length > 0 ? `（${selectedPendingItems.length}）` : ""}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={selectedPendingItems.length === 0 || bulkDecisionMutation.isPending}
-                  onClick={() => setRebuildOpen(true)}
-                >
-                  <LayoutTemplate className="h-3.5 w-3.5" />
-                  标准模板重做所选{selectedPendingItems.length > 0 ? `（${selectedPendingItems.length}）` : ""}
-                </Button>
+                <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" disabled={selectedPendingItems.length === 0} onClick={() => setSelectedPending(new Set())}>清空选择</Button>
+                {selectedPendingItems.length > 0 && (
+                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={bulkDecisionMutation.isPending}
+                      onClick={() => setBatchConfirmOpen(true)}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      确认所选（{selectedPendingItems.length}）
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={bulkDecisionMutation.isPending}
+                      onClick={() => bulkDecisionMutation.mutate({
+                        action: "ignore",
+                        items: selectedPendingItems.map((item) => ({ resource_id: item.resource_id })),
+                      })}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                      忽略所选（{selectedPendingItems.length}）
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={bulkDecisionMutation.isPending}
+                      onClick={() => setRebuildOpen(true)}
+                    >
+                      <LayoutTemplate className="h-3.5 w-3.5" />
+                      标准模板重做所选（{selectedPendingItems.length}）
+                    </Button>
+                  </div>
+                )}
               </div>
-            </section>
-          )}
+            )}
 
-          <ul className="space-y-3">
-            {pageRows.length === 0 ? (
-              <li className="rounded-lg border bg-card px-4 py-12 text-center text-sm text-muted-foreground">这个分类下没有素材</li>
-            ) : pageRows.map((item) => {
-              const editable = candidate(item);
-              const busy = decidingId === item.resource_id;
-              return (
-                <li key={item.resource_id} className={cn("grid gap-4 rounded-lg border bg-card p-4 md:grid-cols-[208px_minmax(0,1fr)] xl:grid-cols-[208px_minmax(0,1fr)_auto]", item.applied_at && "bg-emerald-50/40 dark:bg-emerald-950/10")}>
-                  <button
-                    type="button"
-                    className="group relative aspect-video w-full overflow-hidden rounded-md border bg-muted text-left"
-                    onClick={() => setPreviewItem(item)}
-                    aria-label={`放大查看素材 ${item.resource_id} 的页面预览`}
-                  >
-                    {item.preview_url ? (
-                      <img src={item.preview_url} alt={`${item.current_name} 页面预览`} loading="lazy" className="h-full w-full object-contain" />
-                    ) : (
-                      <span className="flex h-full items-center justify-center text-xs text-muted-foreground">没有页面预览</span>
+            <ul className="divide-y">
+              {pageRows.length === 0 ? (
+                <li className="px-4 py-16 text-center text-sm text-muted-foreground">这个分类下没有素材</li>
+              ) : pageRows.map((item) => {
+                const editable = candidate(item) && !query.isError;
+                const busy = decidingId === item.resource_id;
+                return (
+                  <li
+                    key={item.resource_id}
+                    className={cn(
+                      "flex flex-wrap items-start gap-3 px-4 py-3.5 transition-colors min-[1280px]:flex-nowrap min-[1280px]:items-center",
+                      item.applied_at ? "bg-emerald-50/40 dark:bg-emerald-950/10" : "hover:bg-muted/20",
                     )}
-                    <span className="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-center text-[11px] text-white opacity-0 transition group-hover:opacity-100">点击查看大图</span>
-                  </button>
-
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {item.decision === "pending" && (
+                  >
+                    {item.decision === "pending" ? (
+                      <div className="flex h-9 w-4 shrink-0 items-center justify-center">
                         <Checkbox
                           aria-label={`选择待确认素材 ${item.current_name}`}
                           checked={selectedPending.has(item.resource_id)}
@@ -479,68 +533,106 @@ export function ResourceTitleGovernancePage() {
                             });
                           }}
                         />
+                      </div>
+                    ) : (
+                      <span aria-hidden="true" className="hidden h-9 w-4 shrink-0 min-[1280px]:block" />
+                    )}
+
+                    <button
+                      type="button"
+                      className="group relative aspect-video w-[140px] shrink-0 self-start overflow-hidden rounded-lg border bg-muted text-left sm:w-40"
+                      onClick={() => setPreviewItem(item)}
+                      aria-label={`放大查看素材 ${item.resource_id} 的页面预览`}
+                    >
+                      {item.preview_url ? (
+                        <img src={item.preview_url} alt={`${item.current_name} 页面预览`} loading="lazy" className="h-full w-full object-contain" />
+                      ) : (
+                        <span className="flex h-full items-center justify-center text-xs text-muted-foreground">没有页面预览</span>
                       )}
-                      {renderDecision(item)}
-                      {item.flags.map((flag) => <Badge key={flag} variant="outline" className="text-[10px]">{FLAG_LABELS[flag] ?? flag}</Badge>)}
-                      <span className="text-xs text-muted-foreground">素材 #{item.resource_id} · 当前 v{item.current_version_no}</span>
+                      <span className="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-center text-[11px] text-white opacity-0 transition group-hover:opacity-100">点击查看大图</span>
+                    </button>
+
+                    <div className="flex min-w-[180px] flex-1 flex-col self-stretch gap-1.5 min-[1280px]:w-[220px] min-[1280px]:flex-none">
+                      <p className="truncate text-sm font-medium text-foreground" title={item.current_name}>
+                        当前名称：{item.current_name || "（空名称）"}
+                      </p>
+                      {item.flags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.flags.map((flag) => <Badge key={flag} variant="outline" className="border-border/70 bg-muted/30 text-[11px] font-normal text-muted-foreground">{FLAG_LABELS[flag] ?? flag}</Badge>)}
+                        </div>
+                      )}
+                      <div className="mt-auto space-y-1">
+                        <span className="whitespace-nowrap text-xs text-muted-foreground">素材 #{item.resource_id} · 当前 v{item.current_version_no}</span>
+                        {item.message && item.status !== "would_rename" && <p className="text-xs text-muted-foreground">{item.message}</p>}
+                      </div>
                     </div>
-                    <p className="text-xs text-muted-foreground">当前名称：<span className="font-medium text-foreground">{item.current_name || "（空名称）"}</span></p>
-                    {editable ? (
-                      <div className="space-y-1">
-                        <label htmlFor={`confirmed-name-${item.resource_id}`} className="text-xs text-muted-foreground">提取标题 / 拟用名称（可编辑）</label>
+
+                    <div className="min-w-[240px] flex-1 space-y-1.5 min-[1280px]:min-w-0">
+                      <label htmlFor={`confirmed-name-${item.resource_id}`} className="block text-xs leading-4 text-muted-foreground">
+                        {editable ? "拟用名称" : "处理结果"}
+                      </label>
+                      {editable ? (
                         <Input
                           id={`confirmed-name-${item.resource_id}`}
                           value={drafts[item.resource_id] ?? canonicalConfirmedName(item)}
                           maxLength={120}
                           disabled={item.decision === "ignored" || busy}
                           onChange={(event) => setDrafts((current) => ({ ...current, [item.resource_id]: event.target.value }))}
-                          className="max-w-2xl"
+                          className="h-9 w-full bg-background"
                         />
-                        {item.needs_review && <p className="text-xs text-amber-700">提取器对这条标题不完全确定，请对照左侧预览判断是否采用。</p>}
-                      </div>
-                    ) : (
-                      <p className="text-sm font-medium">{item.applied_name || item.extracted_title || item.message || "—"}</p>
-                    )}
-                    {item.message && item.status !== "would_rename" && <p className="text-xs text-muted-foreground">{item.message}</p>}
-                  </div>
-
-                  {editable && (
-                    <div className="flex flex-wrap content-start gap-2 md:col-span-2 xl:col-span-1 xl:flex-col">
-                      {item.decision !== "confirmed" && (
-                        <Button type="button" size="sm" disabled={busy || item.decision === "ignored"} onClick={() => decide(item, "confirm")}>
-                          {busy && decidingId === item.resource_id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                          确认使用
-                        </Button>
-                      )}
-                      {item.decision === "confirmed" && (
-                        <Button type="button" size="sm" variant="outline" disabled={busy || (drafts[item.resource_id] ?? "").trim() === item.confirmed_name} onClick={() => decide(item, "confirm")}>更新确认</Button>
-                      )}
-                      {item.decision !== "ignored" && (
-                        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => decide(item, "ignore")}><EyeOff className="h-3.5 w-3.5" />忽略</Button>
-                      )}
-                      {item.decision === "ignored" && (
-                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => decide(item, "reset")}><RotateCcw className="h-3.5 w-3.5" />恢复待确认</Button>
+                      ) : (
+                        <p className="flex h-9 items-center text-sm font-medium">{item.applied_name || item.extracted_title || item.message || "—"}</p>
                       )}
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          {totalPages > 1 && (
-            <div className="flex items-center justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>上一页</Button>
-              <span className="text-xs tabular-nums text-muted-foreground">第 {currentPage} / {totalPages} 页</span>
-              <Button type="button" variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>下一页</Button>
-            </div>
-          )}
+
+                    <div className="ml-auto flex shrink-0 flex-col items-stretch gap-1.5 min-[1280px]:ml-0">
+                      {editable && (
+                        <>
+                          <span aria-hidden="true" className="text-xs leading-4 text-muted-foreground">操作</span>
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                          {item.decision !== "confirmed" && (
+                            <Button type="button" size="sm" className="h-9 px-3" disabled={busy || item.decision === "ignored"} onClick={() => decide(item, "confirm")}>
+                              {busy && decidingId === item.resource_id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                              确认使用
+                            </Button>
+                          )}
+                          {item.decision === "confirmed" && (
+                            <Button type="button" size="sm" variant="outline" className="h-9 px-3" disabled={busy || (drafts[item.resource_id] ?? "").trim() === item.confirmed_name} onClick={() => decide(item, "confirm")}>更新确认</Button>
+                          )}
+                          <Button type="button" size="sm" variant="ghost" className="h-9 px-2 text-muted-foreground hover:text-foreground" disabled={busy} onClick={() => setCorrectionItem(item)}>
+                            <Type className="h-3.5 w-3.5" />
+                            纠正页面标题
+                          </Button>
+                          {item.decision !== "ignored" && (
+                            <Button type="button" size="sm" variant="ghost" className="h-9 px-2 text-muted-foreground hover:text-foreground" disabled={busy} onClick={() => decide(item, "ignore")}><EyeOff className="h-3.5 w-3.5" />忽略</Button>
+                          )}
+                          {item.decision === "ignored" && (
+                            <Button type="button" size="sm" variant="outline" className="h-9 px-3" disabled={busy} onClick={() => decide(item, "reset")}><RotateCcw className="h-3.5 w-3.5" />恢复待确认</Button>
+                          )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {totalPages > 1 && (
+              <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
+                <Button type="button" variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>上一页</Button>
+                <span className="text-xs tabular-nums text-muted-foreground">第 {currentPage} / {totalPages} 页</span>
+                <Button type="button" variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>下一页</Button>
+              </div>
+            )}
+          </section>
         </>
       )}
       </div>
 
-      {run?.status === "ready" && (
-        <div role="region" aria-label="名称提取应用栏" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background pt-3">
-          <span className="text-xs text-muted-foreground">
+      {run?.status === "ready" && !query.isError && (
+        <div role="region" aria-label="名称提取应用栏" className="mt-1 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-2.5 shadow-sm">
+          <span className="text-sm text-muted-foreground">
             已确认 {confirmed.length} 条，待确认 {pending.length} 条，已忽略 {ignored.length} 条
           </span>
           <Button type="button" disabled={confirmed.length === 0 || applyMutation.isPending} onClick={() => setConfirmOpen(true)}>
@@ -561,9 +653,56 @@ export function ResourceTitleGovernancePage() {
         }))}
         onCompleted={() => {
           setSelectedPending(new Set());
-          startMutation.mutate();
+          invalidateResourceCaches();
         }}
       />
+
+      {correctionItem && (
+        <ResourceTitleCorrectionDialog
+          open
+          onOpenChange={(open) => { if (!open) setCorrectionItem(null); }}
+          target={{
+            resource_id: correctionItem.resource_id,
+            current_name: correctionItem.current_name,
+            extracted_title: correctionItem.extracted_title,
+            suggested_title: drafts[correctionItem.resource_id] ?? canonicalConfirmedName(correctionItem),
+            old_preview_url: correctionItem.original_preview_url || correctionItem.preview_url,
+          }}
+          onCompleted={() => {
+            setSelectedPending(new Set());
+            invalidateResourceCaches();
+          }}
+        />
+      )}
+
+      <Dialog open={restartConfirmOpen} onOpenChange={(open) => { if (!startMutation.isPending) setRestartConfirmOpen(open); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>重新提取会开始一份新的待确认列表</DialogTitle>
+            <DialogDescription>
+              尚未应用的确认、忽略状态和编辑中的草稿不会带入新结果。已经应用的名称会保留在素材中，不会被撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            如果需要保留当前确认，请先取消并点击“应用已确认名称”。
+          </p>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={startMutation.isPending} onClick={() => setRestartConfirmOpen(false)}>取消</Button>
+            <Button
+              type="button"
+              disabled={!canStart}
+              onClick={() => {
+                setRestartConfirmOpen(false);
+                startMutation.mutate();
+              }}
+            >
+              {startMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              确认重新提取
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={previewItem !== null} onOpenChange={(open) => { if (!open) setPreviewItem(null); }}>
         <DialogContent className="max-w-5xl">

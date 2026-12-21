@@ -52,7 +52,7 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-async function fixture(t, initialRun) {
+async function fixture(t, initialRun, templateOptions = {}) {
   const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -61,7 +61,7 @@ async function fixture(t, initialRun) {
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   let run = initialRun;
-  const calls = { starts: 0, applies: 0, applyBodies: [], bulkConfirms: 0, bulk: [], decisions: [], rebuildPreviews: [], rebuildCommits: [] };
+  const calls = { starts: 0, applies: 0, applyBodies: [], bulkConfirms: 0, bulk: [], decisions: [], rebuildPreviews: [], rebuildCommits: [], titleCorrections: [], titleCorrectionCommits: [], templateQueries: [] };
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
@@ -76,6 +76,17 @@ async function fixture(t, initialRun) {
       return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#dbeafe"/><text x="30" y="95" font-size="24">Slide Preview</text></svg>' });
     }
     if (pathname === "/api/templates") {
+      if (templateOptions.many) {
+        const params = new URL(request.url()).searchParams;
+        const page = Number(params.get("page") || 1);
+        const pageSize = Number(params.get("page_size") || 12);
+        const all = Array.from({ length: 25 }, (_, index) => ({
+          id: 100 + index, name: `标准模板 ${index + 1}`, subject: "产品", series: "标准",
+          platform: "wps", ratio: "16:9", preview_url: "/api/test-preview.svg",
+        }));
+        calls.templateQueries.push({ page, pageSize, search: params.get("search") || "", subject: params.get("subject") || "", series: params.get("series") || "" });
+        return json({ items: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, page_size: pageSize, all_subjects: ["产品"], all_series: ["标准"] });
+      }
       return json({ items: [
         { id: 11, name: "标准内容页", subject: "产品", series: "标准", platform: "wps", ratio: "16:9", preview_url: "/api/test-preview.svg" },
         { id: 12, name: "标准章节页", subject: "产品", series: "标准", platform: "wps", ratio: "16:9", preview_url: "/api/test-preview.svg" },
@@ -84,8 +95,53 @@ async function fixture(t, initialRun) {
     const rebuildPreview = pathname.match(/^\/api\/resources\/(\d+)\/title-sync\/preview$/);
     if (rebuildPreview && request.method() === "POST") {
       const body = request.postDataJSON();
-      calls.rebuildPreviews.push({ resourceId: Number(rebuildPreview[1]), ...body });
-      return json({ supported: true, session_id: `rebuild-${rebuildPreview[1]}`, old_title: "", new_title: body.name, base_version_no: 1, template_id: body.template_id });
+      const resourceId = Number(rebuildPreview[1]);
+      if (!body.rebuild_from_template && body.template_id) {
+        calls.titleCorrections.push({ resourceId, ...body });
+        return json({ supported: true, session_id: `correct-${resourceId}`, old_title: "自动识别到的旧标题", new_title: body.name, base_version_no: 1, template_id: body.template_id });
+      }
+      calls.rebuildPreviews.push({ resourceId, ...body });
+      return json({ supported: true, session_id: `rebuild-${resourceId}`, old_title: "", new_title: body.name, base_version_no: 1, template_id: body.template_id });
+    }
+    const correctionRender = pathname.match(/^\/api\/resource-import\/correct-(\d+)\/previews$/);
+    if (correctionRender) {
+      return route.fulfill({
+        contentType: "application/x-ndjson; charset=utf-8",
+        body: [
+          { type: "started", total: 1 },
+          { type: "page", index: 0, preview_url: `/api/resource-import/correct-${correctionRender[1]}/preview/0` },
+          { type: "completed", preview_status: "ready", preview_count: 1 },
+        ].map((event) => JSON.stringify(event)).join("\n") + "\n",
+      });
+    }
+    if (/^\/api\/resource-import\/correct-\d+\/preview\/0$/.test(pathname)) {
+      return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#fef3c7"/><text x="30" y="95" font-size="24">Corrected Page</text></svg>' });
+    }
+    const correctionCommit = pathname.match(/^\/api\/resources\/(\d+)\/title-sync\/correct-(\d+)\/commit-title$/);
+    if (correctionCommit && request.method() === "POST") {
+      const resourceId = Number(correctionCommit[1]);
+      calls.titleCorrectionCommits.push(resourceId);
+      const correctedName = [...calls.titleCorrections].reverse().find((entry) => entry.resourceId === resourceId)?.name;
+      if (run?.status === "ready" && correctedName) {
+        run = {
+          ...run,
+          items: run.items.map((row) => row.resource_id === resourceId ? {
+            ...row,
+            current_name: correctedName,
+            extracted_title: correctedName,
+            status: "same",
+            flags: [],
+            needs_review: false,
+            current_version_no: row.current_version_no + 1,
+            decision: "confirmed",
+            confirmed_name: correctedName,
+            decided_at: stamp,
+            applied_name: correctedName,
+            applied_at: stamp,
+          } : row),
+        };
+      }
+      return json({ resource_id: resourceId, version_no: 2 });
     }
     const rebuildRender = pathname.match(/^\/api\/resource-import\/rebuild-(\d+)\/previews$/);
     if (rebuildRender) {
@@ -103,8 +159,29 @@ async function fixture(t, initialRun) {
     }
     const rebuildCommit = pathname.match(/^\/api\/resources\/(\d+)\/title-sync\/rebuild-(\d+)\/commit-rebuild$/);
     if (rebuildCommit && request.method() === "POST") {
-      calls.rebuildCommits.push(Number(rebuildCommit[1]));
-      return json({ resource_id: Number(rebuildCommit[1]), version_no: 2 });
+      const resourceId = Number(rebuildCommit[1]);
+      calls.rebuildCommits.push(resourceId);
+      const rebuiltName = [...calls.rebuildPreviews].reverse().find((entry) => entry.resourceId === resourceId)?.name;
+      if (run?.status === "ready" && rebuiltName) {
+        run = {
+          ...run,
+          items: run.items.map((row) => row.resource_id === resourceId ? {
+            ...row,
+            current_name: rebuiltName,
+            extracted_title: rebuiltName,
+            status: "same",
+            flags: [],
+            needs_review: false,
+            current_version_no: row.current_version_no + 1,
+            decision: "confirmed",
+            confirmed_name: rebuiltName,
+            decided_at: stamp,
+            applied_name: rebuiltName,
+            applied_at: stamp,
+          } : row),
+        };
+      }
+      return json({ resource_id: resourceId, version_no: 2 });
     }
     if (pathname === "/api/resources" || pathname === "/api/resources/pick") return json({ items: [], total: 0, page: 1, page_size: 20, all_tags: [], all_subjects: [] });
     if (pathname === "/api/resources/ids" || pathname === "/api/resources/pick-ids") return json({ ids: [] });
@@ -312,7 +389,9 @@ test("selected old pages can be rebuilt in place from one standard template afte
   await page.getByRole("button", { name: "标准模板重做所选（2）", exact: true }).click();
   await page.getByRole("heading", { name: "标准模板原位重做", exact: true }).waitFor();
   await page.getByLabel("新页面标题 2", { exact: true }).fill("重做后的标题");
-  await page.getByRole("button", { name: "选择标准模板 标准内容页", exact: true }).click();
+  await page.getByRole("button", { name: "选择模板", exact: true }).click();
+  await page.getByRole("heading", { name: "选择标题样式模板", exact: true }).waitFor();
+  await page.getByRole("button", { name: "选择标题模板 标准内容页", exact: true }).click();
   await page.getByRole("button", { name: "生成替换预览", exact: true }).click();
   await page.getByAltText("新页面 重做后的标题", { exact: true }).waitFor({ timeout: 10000 });
   await page.getByAltText("新页面 新标题一", { exact: true }).waitFor({ timeout: 10000 });
@@ -325,4 +404,75 @@ test("selected old pages can be rebuilt in place from one standard template afte
     { id: 2, name: "重做后的标题", template: 11, rebuild: true },
   ]);
   assert.deepEqual(calls.rebuildCommits.sort((a, b) => a - b), [1, 2]);
+  assert.equal(calls.starts, 0, "template replacement must not silently start a fresh extraction");
+  await page.getByText("这个分类下没有素材", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^已应用/ }).click();
+  await page.getByText("当前名称：重做后的标题", { exact: true }).waitFor();
+});
+
+test("a wrong page title can be replaced with the real title using a chosen template after preview", async (t) => {
+  const { page, calls } = await fixture(t, readyRun);
+  await page.goto(`${origin}/resources/titles`);
+  await page.getByText("当前名称：测试_01", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "纠正页面标题", exact: true }).first().click();
+  await page.getByRole("heading", { name: "用标准模板纠正页面标题", exact: true }).waitFor();
+  await page.getByRole("button", { name: "放大查看当前页面", exact: true }).click();
+  const zoomDialog = page.getByRole("dialog", { name: "查看大图", exact: true });
+  await zoomDialog.waitFor();
+  await zoomDialog.getByAltText("当前页面 测试_01", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await zoomDialog.waitFor({ state: "detached" });
+  assert.equal(await page.getByLabel("页面标题", { exact: true }).inputValue(), "新标题一");
+  assert.equal(await page.getByText("真正的标题", { exact: true }).count(), 0);
+  await page.getByLabel("页面标题", { exact: true }).fill("真正要展示的标题");
+  await page.getByLabel("页面当前标题", { exact: true }).fill("页面上的错误标题");
+  await page.getByRole("button", { name: "选择模板", exact: true }).click();
+  await page.getByRole("heading", { name: "选择标题样式模板", exact: true }).waitFor();
+  await page.getByRole("button", { name: "选择标题模板 标准内容页", exact: true }).click();
+  await page.getByRole("button", { name: "生成纠正预览", exact: true }).click();
+  await page.getByAltText("纠正后的页面 真正要展示的标题", { exact: true }).waitFor({ timeout: 10000 });
+  const confirm = page.getByRole("button", { name: "确认纠正并创建新版本", exact: true });
+  await confirm.waitFor();
+  await confirm.click();
+  await page.getByText("页面标题已纠正，创建新版本 v2", { exact: true }).waitFor({ timeout: 10000 });
+  assert.deepEqual(calls.titleCorrections, [{
+    resourceId: 1, name: "真正要展示的标题", template_id: 11, current_title: "页面上的错误标题",
+  }]);
+  assert.deepEqual(calls.titleCorrectionCommits, [1]);
+  await page.getByRole("button", { name: /^已应用/ }).click();
+  await page.getByText("当前名称：真正要展示的标题", { exact: true }).waitFor();
+});
+
+test("the title template picker pages large template libraries instead of loading every template inline", async (t) => {
+  const { page, calls } = await fixture(t, readyRun, { many: true });
+  await page.goto(`${origin}/resources/titles`);
+  await page.getByText("当前名称：测试_01", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "纠正页面标题", exact: true }).first().click();
+  await page.getByRole("button", { name: "选择模板", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "选择标题样式模板", exact: true });
+  await picker.getByText("共 25 个模板", { exact: true }).waitFor();
+  assert.equal(await picker.getByRole("button", { name: /^选择标题模板/ }).count(), 12);
+  await picker.getByRole("button", { name: "下一页", exact: true }).click();
+  await picker.getByText("第 2 / 3 页", { exact: true }).waitFor();
+  assert.equal(calls.templateQueries.at(-1).page, 2);
+  assert.equal(calls.templateQueries.every((entry) => entry.pageSize === 12), true);
+});
+
+test("re-extracting requires confirmation when confirmed names or drafts have not been applied", async (t) => {
+  const { page, calls } = await fixture(t, readyRun);
+  await page.goto(`${origin}/resources/titles`);
+  await page.getByText("当前名称：测试_01", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "确认使用", exact: true }).first().click();
+  await page.getByText("已确认 1 条，待确认 1 条", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "重新提取", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "重新提取会开始一份新的待确认列表", exact: true });
+  await dialog.waitFor();
+  assert.equal(calls.starts, 0);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByText("已确认 1 条，待确认 1 条", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "重新提取", exact: true }).click();
+  await page.getByRole("dialog", { name: "重新提取会开始一份新的待确认列表", exact: true })
+    .getByRole("button", { name: "确认重新提取", exact: true }).click();
+  await page.getByText("已开始读取原始 PPT 并提取标题", { exact: true }).waitFor();
+  assert.equal(calls.starts, 1);
 });

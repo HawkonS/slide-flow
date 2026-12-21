@@ -265,8 +265,8 @@ def list_templates(
 
     # 收集筛选项
     facet_rows = db.execute(
-        f"SELECT t.subject, t.series FROM templates t WHERE {where_clause}",
-        params,
+        f"SELECT t.subject, t.series FROM templates t WHERE {vis_cond}",
+        {"vis_uid": uid},
     ).fetchall()
     all_subjects = sorted({fr["subject"] for fr in facet_rows if fr["subject"]})
     all_series = sorted({fr["series"] for fr in facet_rows if fr["series"]})
