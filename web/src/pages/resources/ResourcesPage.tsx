@@ -25,6 +25,8 @@ import { ListFooter } from "@/components/common/ListFooter";
 import { PageHeader } from "@/components/common/PageHeader";
 import { ViewModeSwitch } from "@/components/common/ViewModeSwitch";
 import { ResultsLoadingSkeleton } from "@/components/common/PageLoadingSkeleton";
+import { LibraryVisibilityIndicator } from "@/components/common/LibraryVisibilityDialog";
+import { useLibraryVisibility } from "@/lib/library-visibility";
 
 /* ---- URL 持久化状态类型与默认值 ---- */
 interface ResourceUrlState {
@@ -52,6 +54,7 @@ export function ResourcesPage() {
   const navigate = useNavigate();
   const openDetail = useOpenDetail();
   const queryClient = useQueryClient();
+  const { mode: libraryVisibilityMode } = useLibraryVisibility();
 
   // 列数与每页大小由共享 hook 按容器宽度连续计算
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -105,6 +108,7 @@ export function ResourcesPage() {
       tags: filters.tags.length > 0 ? serializeTags(filters.tags) : undefined,
       tags_mode: filters.tagsMode,
       sort: filters.sort,
+      library: true,
     }),
     [filters],
   );
@@ -256,7 +260,19 @@ export function ResourcesPage() {
     setManageableIds(new Set());
     resourceCacheRef.current.clear();
   }, []);
-  const selectionKey = JSON.stringify(apiParams);
+  const previousLibraryVisibilityMode = React.useRef(libraryVisibilityMode);
+  React.useEffect(() => {
+    if (!libraryVisibilityMode) return;
+    if (
+      previousLibraryVisibilityMode.current
+      && previousLibraryVisibilityMode.current !== libraryVisibilityMode
+    ) {
+      clearSelection();
+      setPage(1);
+    }
+    previousLibraryVisibilityMode.current = libraryVisibilityMode;
+  }, [libraryVisibilityMode, clearSelection, setPage]);
+  const selectionKey = JSON.stringify([apiParams, libraryVisibilityMode]);
   const previousSelectionKey = React.useRef(selectionKey);
   React.useEffect(() => {
     if (previousSelectionKey.current !== selectionKey) {
@@ -416,7 +432,12 @@ export function ResourcesPage() {
         title="单页素材"
         description="按主体、标签和状态快速查找并管理单页素材。"
         count={!queryReady || isLoading ? "加载中…" : `共 ${total} 条`}
-        actions={<div className="hidden sm:flex"><ViewModeSwitch value={viewMode} onChange={setViewMode} /></div>}
+        actions={
+          <>
+            <LibraryVisibilityIndicator />
+            <div className="hidden sm:flex"><ViewModeSwitch value={viewMode} onChange={setViewMode} /></div>
+          </>
+        }
       />
 
       <ResourceFilters

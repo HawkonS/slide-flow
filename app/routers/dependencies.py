@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import Field
 
@@ -67,6 +67,10 @@ class UserTransferDeletePayload(ApiPayload):
 
 class UserPreferencesPayload(ApiPayload):
     preferences: dict[str, str] = Field(default_factory=dict)
+
+
+class LibraryVisibilityPayload(ApiPayload):
+    mode: Literal["self", "all"]
 
 
 class ChangePasswordPayload(ApiPayload):

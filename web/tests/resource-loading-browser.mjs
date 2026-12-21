@@ -49,17 +49,27 @@ async function fixture(t, {
   resourceTagGroups = [],
   subjectTags = [],
   standardOrder = { category: '', groups: [] },
+  currentUser = user,
+  initialLibraryMode = 'self',
 } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width < 768 ? 844 : 1000 }, serviceWorkers: 'block' });
   t.after(() => context.close());
   if (configGate) t.after(() => configGate.release());
-  const requests = [], chunks = [], configSaves = [], standardOrderSaves = [], batchEdits = [];
+  const requests = [], chunks = [], configSaves = [], standardOrderSaves = [], batchEdits = [], libraryVisibilitySaves = [];
+  let libraryMode = initialLibraryMode;
   await context.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), p = url.pathname;
     const query = Object.fromEntries(url.searchParams);
     requests.push({ p, query });
     const json = data => route.fulfill({ json: data });
-    if (p === '/api/me') return json({ user });
+    if (p === '/api/me') return json({ user: currentUser });
+    if (p === '/api/user/library-visibility') {
+      if (request.method() === 'PUT') {
+        libraryMode = request.postDataJSON().mode;
+        libraryVisibilitySaves.push(libraryMode);
+      }
+      return json({ mode: libraryMode });
+    }
     if (p === '/api/config') { if (configGate) await configGate.promise; return json({ ...config, ...configExtra }); }
     if (p === '/api/tags') return json({ groups: resourceTagGroups });
     if (p === '/api/subject-tags') return json({
@@ -141,7 +151,7 @@ async function fixture(t, {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, [], 'uncaught browser errors'));
-  return { page, requests, chunks, configSaves, standardOrderSaves, batchEdits };
+  return { page, requests, chunks, configSaves, standardOrderSaves, batchEdits, libraryVisibilitySaves };
 }
 async function menu(page, action) {
   await page.getByRole('button', { name: /更多操作$/ }).click();
@@ -953,4 +963,44 @@ test('tagging tasks expose the target, apply dialog and task detail', async (t) 
   await detail.waitFor();
   assert.ok(await detail.getByRole('heading', { name: '产品封面' }).isVisible());
   assert.ok(await detail.getByText('建议标签', { exact: true }).isVisible());
+});
+
+test('system admins can switch and retain the material-library browsing scope', async (t) => {
+  const { page, requests, libraryVisibilitySaves } = await fixture(t, { width: 1024 });
+  await page.goto(origin + '/resources');
+  await page.getByRole('button', { name: /浏览范围：与我可见的一致/ }).waitFor();
+  assert.ok(requests.some((request) => request.p === '/api/resources' && request.query.library === 'true'));
+
+  await page.getByRole('button', { name: /用户菜单/ }).click();
+  await page.getByRole('menuitem', { name: /素材浏览范围/ }).click();
+  const dialog = page.getByRole('dialog', { name: '素材浏览范围' });
+  await dialog.waitFor();
+  assert.equal(await dialog.getByRole('radio', { name: /与我可见的一致/ }).isChecked(), true);
+  await dialog.getByRole('radio', { name: /管理员全部内容/ }).check();
+
+  const refreshedList = page.waitForRequest((request) =>
+    new URL(request.url()).pathname === '/api/resources'
+    && new URL(request.url()).searchParams.get('library') === 'true');
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await refreshedList;
+  assert.deepEqual(libraryVisibilitySaves, ['all']);
+  await page.getByRole('button', { name: /浏览范围：管理员全部内容/ }).waitFor();
+
+  // Reloading gets the saved account value from the server, not local storage.
+  await page.reload();
+  await page.getByRole('button', { name: /浏览范围：管理员全部内容/ }).waitFor();
+});
+
+test('non-admin users cannot see or request the administrator browsing scope', async (t) => {
+  const { page, requests } = await fixture(t, {
+    width: 1024,
+    currentUser: { ...user, id: 2, username: 'member', name: '普通用户', role: 'user' },
+  });
+  await page.goto(origin + '/resources');
+  await page.getByRole('heading', { name: '单页素材', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /浏览范围/ }).count(), 0);
+  await page.getByRole('button', { name: /用户菜单/ }).click();
+  assert.equal(await page.getByRole('menuitem', { name: /素材浏览范围/ }).count(), 0);
+  assert.equal(requests.some((request) => request.p === '/api/user/library-visibility'), false);
 });

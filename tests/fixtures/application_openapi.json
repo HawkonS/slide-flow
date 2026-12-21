@@ -1119,6 +1119,76 @@
         }
       }
     },
+    "/api/user/library-visibility": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Get Library Visibility",
+        "description": "读取管理员自己的素材库浏览范围。",
+        "operationId": "get_library_visibility_api_user_library_visibility_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Get Library Visibility Api User Library Visibility Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Update Library Visibility",
+        "description": "保存管理员自己的素材库浏览范围。",
+        "operationId": "update_library_visibility_api_user_library_visibility_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryVisibilityPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Update Library Visibility Api User Library Visibility Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/change-password": {
       "put": {
         "tags": [
@@ -6232,6 +6302,16 @@
               "default": false,
               "title": "Manageable Only"
             }
+          },
+          {
+            "name": "library",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Library"
+            }
           }
         ],
         "responses": {
@@ -6386,6 +6466,16 @@
               "type": "boolean",
               "default": false,
               "title": "Manageable Only"
+            }
+          },
+          {
+            "name": "library",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Library"
             }
           }
         ],
@@ -6557,6 +6647,16 @@
               "type": "boolean",
               "default": false,
               "title": "Manageable Only"
+            }
+          },
+          {
+            "name": "library",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Library"
             }
           }
         ],
@@ -8909,6 +9009,16 @@
               "type": "boolean",
               "default": false,
               "title": "Standard Only"
+            }
+          },
+          {
+            "name": "library",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Library"
             }
           },
           {
@@ -13135,6 +13245,24 @@
           "lease_token"
         ],
         "title": "LeaseRequest"
+      },
+      "LibraryVisibilityPayload": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "self",
+              "all"
+            ],
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "LibraryVisibilityPayload"
       },
       "LogFileInfo": {
         "properties": {

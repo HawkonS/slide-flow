@@ -11,7 +11,14 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 
 from app.core.bootstrap import complete_initial_setup, initial_setup_status, read_initial_setup_token
-from app.core.permissions import can_view_show, require_user
+from app.core.permissions import (
+    LIBRARY_VISIBILITY_PREF_KEY,
+    can_view_show,
+    get_library_visibility_mode,
+    require_system_admin,
+    require_user,
+    set_library_visibility_mode,
+)
 from app.core.security import create_session_token, hash_password, password_policy_error, verify_password
 from app.core.user_profiles import username_lookup_key
 from app.db import now_iso
@@ -19,6 +26,7 @@ from app.services.activity import record_login_event
 from app.routers.dependencies import (
     ChangePasswordPayload,
     InitialSetupPayload,
+    LibraryVisibilityPayload,
     LoginPayload,
     OfflineVerifyPayload,
     UserPreferencesPayload,
@@ -435,6 +443,8 @@ def update_user_preferences(
     """更新用户偏好设置"""
     user_id = int(user["id"])
     ts = now_iso()
+    if LIBRARY_VISIBILITY_PREF_KEY in payload.preferences:
+        raise HTTPException(400, "素材浏览范围请通过对应设置修改")
     for key, value in payload.preferences.items():
         db.execute(
             """
@@ -448,6 +458,27 @@ def update_user_preferences(
         )
     db.commit()
     return get_user_preferences(user, db)
+
+
+@router.get("/user/library-visibility")
+def get_library_visibility(
+    user: sqlite3.Row = Depends(require_system_admin),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, str]:
+    """读取管理员自己的素材库浏览范围。"""
+    return {"mode": get_library_visibility_mode(db, user)}
+
+
+@router.put("/user/library-visibility")
+def update_library_visibility(
+    payload: LibraryVisibilityPayload,
+    user: sqlite3.Row = Depends(require_system_admin),
+    db: sqlite3.Connection = Depends(db_dep),
+) -> dict[str, str]:
+    """保存管理员自己的素材库浏览范围。"""
+    set_library_visibility_mode(db, int(user["id"]), payload.mode)
+    db.commit()
+    return {"mode": payload.mode}
 
 
 @router.put("/auth/change-password")

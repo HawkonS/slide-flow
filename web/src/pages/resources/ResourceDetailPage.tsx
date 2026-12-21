@@ -3,6 +3,7 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useDetailReturn, useResourceListParams } from "@/lib/detail-navigation";
+import { useLibraryVisibility } from "@/lib/library-visibility";
 import {
   ArrowLeft,
   ArrowRight,
@@ -291,9 +292,10 @@ export function ResourceDetailPage() {
   });
   const resource = data ?? null;
   const listParams = useResourceListParams();
+  const { mode: libraryVisibilityMode } = useLibraryVisibility();
   const neighbors = useQuery({
-    queryKey: ["resource-neighbors", resource?.id, listParams],
-    queryFn: ({ signal }) => apiWithTimeout<ResourceNeighbors>(`/api/resources/${resource!.id}/neighbors`, { params: listParams, signal }, 12_000),
+    queryKey: ["resource-neighbors", resource?.id, listParams, libraryVisibilityMode],
+    queryFn: ({ signal }) => apiWithTimeout<ResourceNeighbors>(`/api/resources/${resource!.id}/neighbors`, { params: { ...listParams, library: true }, signal }, 12_000),
     enabled: resource != null,
     staleTime: 30_000,
   });

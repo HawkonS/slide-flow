@@ -27,6 +27,7 @@ def _resource_visibility_sql(
     alias: str = "r",
     manageable_only: bool = False,
     db: sqlite3.Connection | None = None,
+    include_admin_all: bool | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """构建资源可见性 + 可管理性 SQL WHERE 片段。
 
@@ -46,7 +47,10 @@ def _resource_visibility_sql(
         else "ut.tag_name = rmt.tag_name"
     )
 
-    if is_system_admin(user):
+    admin_all = is_system_admin(user) and (
+        include_admin_all is None or include_admin_all
+    )
+    if admin_all:
         cond = "1=1"
     else:
         cond = (
@@ -94,6 +98,7 @@ def _build_resource_query_sql(
     user: sqlite3.Row,
     *,
     manageable_only: bool = False,
+    include_admin_all: bool | None = None,
     search: str = "",
     tags: str = "",
     tags_mode: str = "any",
@@ -110,7 +115,13 @@ def _build_resource_query_sql(
     返回 (where_clause, order_sql, params_dict)。
     调用方自行拼接 SELECT / COUNT 语句。
     """
-    vis_cond, params = _resource_visibility_sql(user, "r", manageable_only, db=db)
+    vis_cond, params = _resource_visibility_sql(
+        user,
+        "r",
+        manageable_only,
+        db=db,
+        include_admin_all=include_admin_all,
+    )
     management_tag_join = (
         tag_relation_join(db, "resource_management_tags", "rmt")
         if db is not None

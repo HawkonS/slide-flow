@@ -32,6 +32,8 @@ import { type PaginatedResponse, usePaginatedQuery } from "@/lib/use-paginated-q
 import { readShowCreateDraft, showCreateDraftKey, type ShowCreateDraft } from "@/lib/show-create-draft";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ViewModeSwitch } from "@/components/common/ViewModeSwitch";
+import { LibraryVisibilityIndicator } from "@/components/common/LibraryVisibilityDialog";
+import { useLibraryVisibility } from "@/lib/library-visibility";
 import {
   groupStandardShowsBySecondaryCategory,
   type StandardShowOrderState,
@@ -97,6 +99,7 @@ export interface ShowsPageProps {
 
 export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
   const { user } = useAuth();
+  const { mode: libraryVisibilityMode } = useLibraryVisibility();
   const navigate = useNavigate();
   const openDetail = useOpenDetail();
   const queryClient = useQueryClient();
@@ -169,6 +172,7 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
       tags_mode: filters.tagsMode,
       sort: filters.sort,
       standard_only: standardOnly || undefined,
+      library: standardOnly ? undefined : true,
     }),
     [filters, standardOnly],
   );
@@ -374,7 +378,20 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
     showCacheRef.current.clear();
   }, []);
 
-  const selectionKey = JSON.stringify(apiParams);
+  const previousLibraryVisibilityMode = React.useRef(libraryVisibilityMode);
+  React.useEffect(() => {
+    if (!libraryVisibilityMode) return;
+    if (
+      previousLibraryVisibilityMode.current
+      && previousLibraryVisibilityMode.current !== libraryVisibilityMode
+    ) {
+      clearSelection();
+      if (!standardOnly) setPage(1);
+    }
+    previousLibraryVisibilityMode.current = libraryVisibilityMode;
+  }, [libraryVisibilityMode, clearSelection, setPage, standardOnly]);
+
+  const selectionKey = JSON.stringify([apiParams, libraryVisibilityMode]);
   const previousSelectionKey = React.useRef(selectionKey);
   React.useEffect(() => {
     if (previousSelectionKey.current !== selectionKey) {
@@ -509,7 +526,10 @@ export function ShowsPage({ standardOnly = false }: ShowsPageProps) {
             </Button>
           </>
         ) : (
-          <ViewModeSwitch value={viewMode} onChange={setViewMode} label="放映视图" />
+          <>
+            <LibraryVisibilityIndicator />
+            <ViewModeSwitch value={viewMode} onChange={setViewMode} label="放映视图" />
+          </>
         )}
       />
 

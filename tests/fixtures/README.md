@@ -112,3 +112,11 @@ It reads the current version's single-page PPT, requires management permission,
 and returns the same inferred visible title used by import. It never modifies
 the resource, its versions or its stored files. No existing route or model
 changed.
+
+The administrator material-library browsing review adds GET and PUT
+`/api/user/library-visibility` plus the `LibraryVisibilityPayload` model. The
+resource list, resource IDs, resource neighbors and show list accept an optional
+`library` flag: system-admin requests with `library=true` apply their saved
+account preference, while other callers, standard shows and administrative
+surfaces retain existing behavior. No existing route was removed or model
+changed.

@@ -1,7 +1,12 @@
 import * as React from "react";
-import { ChevronDown, KeyRound, LogOut } from "lucide-react";
+import { ChevronDown, Eye, KeyRound, LogOut } from "lucide-react";
 
 import { ChangePasswordDialog } from "@/components/common/ChangePasswordDialog";
+import { LibraryVisibilityDialog } from "@/components/common/LibraryVisibilityDialog";
+import {
+  libraryVisibilityLabel,
+  useLibraryVisibility,
+} from "@/lib/library-visibility";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,7 +25,9 @@ function roleLabel(role: string | undefined): string {
 /** Avatar + name trigger with the account actions below it. */
 export function UserMenu() {
   const { user, offline, logout } = useAuth();
+  const libraryVisibility = useLibraryVisibility();
   const [passwordOpen, setPasswordOpen] = React.useState(false);
+  const [visibilityOpen, setVisibilityOpen] = React.useState(false);
 
   if (!user) return null;
   const displayName = user.name || user.username || "用户";
@@ -59,6 +66,23 @@ export function UserMenu() {
             </p>
           </div>
           <DropdownMenuSeparator />
+          {libraryVisibility.available && (
+            <DropdownMenuItem
+              onSelect={() => {
+                window.setTimeout(() => setVisibilityOpen(true), 0);
+              }}
+            >
+              <Eye className="mr-2 h-4 w-4" />
+              <span>素材浏览范围</span>
+              <span className="ml-auto text-[11px] text-muted-foreground">
+                {libraryVisibility.isLoading
+                  ? "读取中…"
+                  : libraryVisibility.mode
+                    ? libraryVisibilityLabel(libraryVisibility.mode)
+                    : "读取失败"}
+              </span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             disabled={offline}
             onSelect={() => {
@@ -80,6 +104,7 @@ export function UserMenu() {
         </DropdownMenuContent>
       </DropdownMenu>
       <ChangePasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} />
+      <LibraryVisibilityDialog open={visibilityOpen} onOpenChange={setVisibilityOpen} />
     </>
   );
 }

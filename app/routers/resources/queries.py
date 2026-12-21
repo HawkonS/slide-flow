@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.permissions import require_user
+from app.core.permissions import library_admin_all_enabled, require_user
 from app.routers.dependencies import (
     db_read_dep,
 )
@@ -41,14 +41,17 @@ def get_resource_neighbors(
     remark_personal: str = Query("all"),
     sort: str = Query("updated_desc"),
     manageable_only: bool = Query(False),
+    library: bool = Query(False),
     user: sqlite3.Row = Depends(require_user),
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, Any]:
+    include_admin_all = library_admin_all_enabled(db, user, library=library)
     return resource_neighbors(
         db, user, resource_id,
         search=search, tags=tags, tags_mode=tags_mode, subject=subject,
         status=status, permission=permission, remark_common=remark_common,
         remark_personal=remark_personal, sort=sort, manageable_only=manageable_only,
+        include_admin_all=include_admin_all,
     )
 
 
@@ -88,13 +91,16 @@ def list_resources(
     remark_personal: str = Query("all"),
     sort: str = Query("updated_desc"),
     manageable_only: bool = Query(False),
+    library: bool = Query(False),
     user: sqlite3.Row = Depends(require_user),
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, Any]:
     _reject_removed_query_params(request, "tag", "resource_type")
+    include_admin_all = library_admin_all_enabled(db, user, library=library)
     # SQL 级分页：可见性 + 筛选 + 排序全部下推到 SQL
     where_clause, order_sql, params = _build_resource_query_sql(
         user, manageable_only=manageable_only,
+        include_admin_all=include_admin_all,
         search=search, tags=tags, tags_mode=tags_mode,
         subject=subject, status=status,
         permission=permission, remark_common=remark_common,
@@ -137,6 +143,7 @@ def list_resource_ids(
     remark_personal: str = Query("all"),
     sort: str = Query("updated_desc"),
     manageable_only: bool = Query(False),
+    library: bool = Query(False),
     user: sqlite3.Row = Depends(require_user),
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, Any]:
@@ -145,8 +152,10 @@ def list_resource_ids(
     复用 list_resources 的 SQL WHERE 构建逻辑，确保权限/可见性/筛选行为一致。
     """
     _reject_removed_query_params(request, "tag", "resource_type")
+    include_admin_all = library_admin_all_enabled(db, user, library=library)
     where_clause, order_sql, params = _build_resource_query_sql(
         user, manageable_only=manageable_only,
+        include_admin_all=include_admin_all,
         search=search, tags=tags, tags_mode=tags_mode,
         subject=subject, status=status,
         permission=permission, remark_common=remark_common,

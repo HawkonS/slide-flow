@@ -4,7 +4,7 @@ import sqlite3
 
 from fastapi import Depends, HTTPException, Request
 
-from app.db import get_read_db, release_db
+from app.db import get_read_db, now_iso, release_db
 from app.core.security import read_session_claims
 from app.config import settings
 from app.services.tagging import tag_relation_join
@@ -16,6 +16,10 @@ ROLE_OPERATIONS_ADMIN = "admin"     # 运营管理员：拥有运营管理功能
 ROLE_USER = "user"                  # 普通用户
 
 ADMIN_ROLES = (ROLE_SYSTEM_ADMIN, ROLE_OPERATIONS_ADMIN)
+
+LIBRARY_VISIBILITY_PREF_KEY = "library_visibility"
+LIBRARY_VISIBILITY_SELF = "self"
+LIBRARY_VISIBILITY_ALL = "all"
 
 
 # ── Session Cookie 名称 ──
@@ -93,6 +97,84 @@ def is_system_admin(user: sqlite3.Row) -> bool:
 def is_admin(user: sqlite3.Row) -> bool:
     """运营管理员或系统管理员。"""
     return user["role"] in ADMIN_ROLES
+
+
+def get_library_visibility_mode(db: sqlite3.Connection, user: sqlite3.Row | dict) -> str:
+    """Return the active material-library browsing mode for a system admin.
+
+    Missing, invalid, or non-admin preferences fall back to ordinary user
+    visibility. The preference affects browsing only; access checks remain
+    unchanged.
+    """
+    if not is_system_admin(user):
+        return LIBRARY_VISIBILITY_SELF
+    row = db.execute(
+        "SELECT pref_value FROM user_preferences WHERE user_id = ? AND pref_key = ?",
+        (int(user["id"]), LIBRARY_VISIBILITY_PREF_KEY),
+    ).fetchone()
+    if row is not None and row["pref_value"] == LIBRARY_VISIBILITY_ALL:
+        return LIBRARY_VISIBILITY_ALL
+    return LIBRARY_VISIBILITY_SELF
+
+
+def set_library_visibility_mode(db: sqlite3.Connection, user_id: int, mode: str) -> None:
+    """Persist the validated library browsing mode for one account."""
+    if mode not in (LIBRARY_VISIBILITY_SELF, LIBRARY_VISIBILITY_ALL):
+        raise ValueError("unsupported library visibility mode")
+    db.execute(
+        """
+        INSERT INTO user_preferences (user_id, pref_key, pref_value, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(user_id, pref_key) DO UPDATE SET
+            pref_value = excluded.pref_value,
+            updated_at = excluded.updated_at
+        """,
+        (int(user_id), LIBRARY_VISIBILITY_PREF_KEY, mode, now_iso()),
+    )
+
+
+def library_admin_all_enabled(
+    db: sqlite3.Connection,
+    user: sqlite3.Row | dict,
+    *,
+    library: bool,
+) -> bool:
+    """Whether this request may include content outside the user's own visibility.
+
+    Only material-library requests consult the saved preference. Other
+    administrative surfaces keep their existing system-admin behavior.
+    """
+    if not is_system_admin(user):
+        return False
+    if not library:
+        return True
+    return get_library_visibility_mode(db, user) == LIBRARY_VISIBILITY_ALL
+
+
+def show_visibility_sql(
+    db: sqlite3.Connection,
+    user: sqlite3.Row | dict,
+    *,
+    alias: str = "s",
+    include_admin_all: bool | None = None,
+) -> str:
+    """SQL equivalent of can_view_show, with an explicit admin-all override."""
+    admin_all = is_system_admin(user) and (
+        include_admin_all is None or include_admin_all
+    )
+    if admin_all:
+        return "1=1"
+    visibility_tag_join = tag_relation_join(db, "show_visibility_tags", "svt", "ut")
+    return (
+        f"({alias}.owner_id = :vis_uid"
+        f" OR {alias}.visibility_scope = 'public'"
+        f" OR ({alias}.visibility_scope = 'partial' AND {alias}.id IN"
+        " (SELECT show_id FROM show_visibility WHERE user_id = :vis_uid))"
+        f" OR ({alias}.visibility_scope = 'partial' AND EXISTS ("
+        " SELECT 1 FROM show_visibility_tags svt"
+        f" JOIN user_tags ut ON {visibility_tag_join}"
+        f" WHERE svt.show_id = {alias}.id AND ut.user_id = :vis_uid)))"
+    )
 
 
 def _linked_user_ids(db: sqlite3.Connection, table: str, resource_id: int) -> set[int]:

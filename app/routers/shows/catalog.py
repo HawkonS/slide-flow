@@ -6,8 +6,10 @@ from app.core.permissions import can_manage_show
 from app.core.permissions import can_view_resource
 from app.core.permissions import can_view_show
 from app.core.permissions import is_system_admin
+from app.core.permissions import library_admin_all_enabled
 from app.core.permissions import require_admin
 from app.core.permissions import require_user
+from app.core.permissions import show_visibility_sql
 from app.db import now_iso
 from app.routers.dependencies import (
     db_dep,
@@ -79,6 +81,7 @@ def list_shows(
     permission: str = Query("all"),
     sort: str = Query("updated_desc"),
     standard_only: bool = Query(False),
+    library: bool = Query(False),
     exclude_id: int | None = Query(None, ge=1),
     exclude_series_id: str | None = Query(None, max_length=200),
     user: sqlite3.Row = Depends(require_user),
@@ -90,20 +93,13 @@ def list_shows(
 
     # ── 可见性 SQL 条件 ──
     vis_params: dict[str, Any] = {"vis_uid": uid}
-    if system_admin:
-        vis_cond = "1=1"
-    else:
-        visibility_tag_join = tag_relation_join(db, "show_visibility_tags", "svt", "ut")
-        vis_cond = (
-            "(s.owner_id = :vis_uid"
-            " OR s.visibility_scope = 'public'"
-            " OR (s.visibility_scope = 'partial' AND s.id IN"
-            " (SELECT show_id FROM show_visibility WHERE user_id = :vis_uid))"
-            " OR (s.visibility_scope = 'partial' AND EXISTS ("
-            " SELECT 1 FROM show_visibility_tags svt"
-            f" JOIN user_tags ut ON {visibility_tag_join}"
-            " WHERE svt.show_id = s.id AND ut.user_id = :vis_uid)))"
-        )
+    vis_cond = show_visibility_sql(
+        db,
+        user,
+        include_admin_all=library_admin_all_enabled(
+            db, user, library=library and not standard_only
+        ),
+    )
 
     # ── series_id 查询：返回完整数据（用于版本切换） ──
     if series_id is not None:

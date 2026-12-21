@@ -292,6 +292,22 @@
     ]
   },
   {
+    "path": "/api/user/library-visibility",
+    "name": "get_library_visibility",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "/api/user/library-visibility",
+    "name": "update_library_visibility",
+    "kind": "http",
+    "methods": [
+      "PUT"
+    ]
+  },
+  {
     "path": "/api/auth/change-password",
     "name": "change_password",
     "kind": "http",
