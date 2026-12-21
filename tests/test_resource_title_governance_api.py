@@ -108,6 +108,9 @@ class ResourceTitleGovernanceTests(unittest.TestCase):
         url = f"/api/resource-governance/title-runs/{run['id']}/items/{self.second}"
         invisible = self.client.patch(url, json={"action": "confirm", "name": "\u200b"})
         self.assertEqual(invisible.status_code, 400, invisible.text)
+        for hidden_only in ("\u2060", "\u00ad", "\x07"):
+            rejected = self.client.patch(url, json={"action": "confirm", "name": hidden_only})
+            self.assertEqual(rejected.status_code, 400, repr(hidden_only))
         ignored = self.client.patch(url, json={"action": "ignore"})
         self.assertEqual(ignored.status_code, 200, ignored.text)
         self.assertEqual(next(row for row in ignored.json()["run"]["items"] if row["resource_id"] == self.second)["decision"], "ignored")
@@ -194,7 +197,7 @@ class ResourceTitleGovernanceTests(unittest.TestCase):
             edited,
         )
 
-    def test_preview_urls_require_view_permission_and_do_not_bypass_revocation(self):
+    def test_preview_scan_excludes_manageable_but_invisible_resources(self):
         managed_only, _ = self.insert_resource(
             owner=self.alice, name="仅管理不可见", management_scope="public",
         )
@@ -225,13 +228,8 @@ class ResourceTitleGovernanceTests(unittest.TestCase):
                 if run["status"] == "ready":
                     break
                 time.sleep(0.02)
-        item = next(row for row in run["items"] if row["resource_id"] == managed_only)
-        self.assertIsNone(item["preview_url"])
-        self.assertIsNone(item["original_preview_url"])
-        self.db.execute("UPDATE resources SET management_scope = 'private' WHERE id = ?", (managed_only,))
-        self.db.commit()
-        after_revoke = self.client.get(f"/api/resource-governance/title-runs/{run_id}").json()["run"]
-        self.assertIsNone(next(row for row in after_revoke["items"] if row["resource_id"] == managed_only)["preview_url"])
+        self.assertNotIn(managed_only, {row["resource_id"] for row in run["items"]})
+        self.assertIn(self.foreign, {row["resource_id"] for row in run["items"]})
 
     def test_slow_extraction_releases_sqlite_writer_between_results(self):
         gate = threading.Event()
@@ -280,6 +278,48 @@ class ResourceTitleGovernanceTests(unittest.TestCase):
         denied = self.client.post(f"/api/resource-governance/title-runs/{run['id']}/apply", json={"resource_ids": [self.first]})
         self.assertEqual(denied.status_code, 404, denied.text)
         self.assertEqual(self.client.get(f"/api/resource-governance/title-runs/{run['id']}").status_code, 404)
+
+    def test_expired_worker_run_is_visible_as_failed_without_waiting_for_another_post(self):
+        run = self.run_preview()
+        run_id = run["id"]
+        self.db.execute(
+            """UPDATE resource_title_governance_runs
+               SET status = 'running', worker_token = 'dead-worker', lease_until = '2000-01-01T00:00:00Z'
+               WHERE id = ?""",
+            (run_id,),
+        )
+        self.db.commit()
+        latest = self.client.get("/api/resource-governance/title-runs/latest")
+        self.assertEqual(latest.status_code, 200, latest.text)
+        self.assertEqual(latest.json()["run"]["status"], "failed")
+        self.assertIn("中断", latest.json()["run"]["error_message"])
+
+    def test_queued_run_without_a_worker_is_rescheduled_when_polled(self):
+        run = self.run_preview()
+        run_id = run["id"]
+        self.db.execute(
+            "UPDATE resource_title_governance_runs SET status = 'queued', updated_at = ? WHERE id = ?",
+            (service.now_iso(), run_id),
+        )
+        self.db.commit()
+        with patch.object(service, "schedule_title_governance_run") as schedule:
+            response = self.client.get("/api/resource-governance/title-runs/latest")
+        self.assertEqual(response.status_code, 200, response.text)
+        schedule.assert_called_once_with(run_id)
+
+    def test_revoked_view_permission_redacts_a_previous_governance_result(self):
+        run = self.run_preview()
+        self.db.execute(
+            "UPDATE resources SET owner_id = ?, visibility_scope = 'private' WHERE id = ?",
+            (int(self.bob["id"]), self.first),
+        )
+        self.db.commit()
+        reloaded = self.client.get(f"/api/resource-governance/title-runs/{run['id']}").json()["run"]
+        item = next(row for row in reloaded["items"] if row["resource_id"] == self.first)
+        self.assertEqual(item["status"], "permission_revoked")
+        self.assertEqual(item["current_name"], "")
+        self.assertEqual(item["extracted_title"], "")
+        self.assertIsNone(item["preview_url"])
 
 
 class TitleClassificationTests(unittest.TestCase):

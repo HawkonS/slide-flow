@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
+import unicodedata
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -37,7 +39,7 @@ FLAG_LABELS = {
 }
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="title-governance")
-RUN_LEASE_MINUTES = 5
+RUN_LEASE_MINUTES = 2
 
 
 class InspectionFailure(Exception):
@@ -48,7 +50,11 @@ class InspectionFailure(Exception):
 
 
 def normalize_title(value: str) -> str:
-    return re.sub(r"[\s\u200b-\u200d\ufeff]+", " ", value or "").strip()[:120].rstrip()
+    visible = "".join(
+        " " if char.isspace() else "" if unicodedata.category(char) in {"Cc", "Cf"} else char
+        for char in (value or "")
+    )
+    return re.sub(r"\s+", " ", visible).strip()[:120].rstrip()
 
 
 def extract_titles_for_ref(ppt_ref: str) -> list[str]:
@@ -154,7 +160,7 @@ def finalize_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _snapshot_rows(db: sqlite3.Connection, owner_id: int) -> list[dict[str, Any]]:
     rows = db.execute(
-        """SELECT r.id AS resource_id, r.name, r.current_version,
+        """SELECT r.*, r.id AS resource_id, r.name, r.current_version,
                   v.id AS version_id, v.ppt_path
            FROM resources r
            LEFT JOIN resource_versions v
@@ -166,7 +172,10 @@ def _snapshot_rows(db: sqlite3.Connection, owner_id: int) -> list[dict[str, Any]
     if owner is None:
         return []
     manageable = manageable_resource_ids(db, owner)
-    return [dict(row) for row in rows if int(row["resource_id"]) in manageable]
+    return [
+        dict(row) for row in rows
+        if int(row["resource_id"]) in manageable and can_view_resource(db, row, owner)
+    ]
 
 
 def _lease_deadline() -> str:
@@ -192,6 +201,29 @@ def _expire_stale_title_governance_runs(db: sqlite3.Connection) -> None:
            WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)""",
         (now, now),
     )
+
+
+def refresh_title_governance_runs(db: sqlite3.Connection) -> None:
+    """Expire abandoned runs and resume a queued run that was never scheduled."""
+    now = now_iso()
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(minutes=2)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale = db.execute(
+        """SELECT 1 FROM resource_title_governance_runs
+           WHERE (status = 'queued' AND updated_at < ?)
+              OR (status = 'running' AND (lease_until IS NULL OR lease_until < ?))
+           LIMIT 1""",
+        (cutoff, now),
+    ).fetchone()
+    if stale:
+        _expire_stale_title_governance_runs(db)
+    queued = [int(row["id"]) for row in db.execute(
+        "SELECT id FROM resource_title_governance_runs WHERE status = 'queued' ORDER BY id"
+    ).fetchall()]
+    db.commit()
+    for run_id in queued:
+        schedule_title_governance_run(run_id)
 
 
 def create_title_governance_run(db: sqlite3.Connection, owner_id: int) -> tuple[int, bool]:
@@ -247,7 +279,42 @@ def schedule_title_governance_run(run_id: int) -> None:
             return
     finally:
         db.close()
-    _executor.submit(execute_title_governance_run, run_id, token)
+    try:
+        _executor.submit(execute_title_governance_run, run_id, token)
+    except Exception as exc:
+        failed = get_db()
+        try:
+            failed.execute(
+                """UPDATE resource_title_governance_runs
+                   SET status = 'failed', error_message = ?, updated_at = ?, lease_until = NULL
+                   WHERE id = ? AND worker_token = ? AND status = 'running'""",
+                (f"提取任务未能启动：{type(exc).__name__}", now_iso(), run_id, token),
+            )
+            failed.commit()
+        finally:
+            failed.close()
+
+
+def _heartbeat_title_governance_run(run_id: int, worker_token: str, stop: threading.Event) -> None:
+    db = get_db()
+    try:
+        while not stop.wait(30):
+            try:
+                updated = db.execute(
+                    """UPDATE resource_title_governance_runs SET lease_until = ?, updated_at = ?
+                       WHERE id = ? AND worker_token = ? AND status = 'running'""",
+                    (_lease_deadline(), now_iso(), run_id, worker_token),
+                )
+                db.commit()
+                if updated.rowcount != 1:
+                    break
+            except sqlite3.OperationalError:
+                db.rollback()
+                # A busy writer is transient; keep heartbeating until the run
+                # ends or another process legitimately owns it.
+                continue
+    finally:
+        db.close()
 
 
 def recover_interrupted_title_governance_runs() -> None:
@@ -265,6 +332,8 @@ def shutdown_title_governance() -> None:
 
 def execute_title_governance_run(run_id: int, worker_token: str) -> None:
     db = get_db()
+    heartbeat_stop = threading.Event()
+    heartbeat: threading.Thread | None = None
     try:
         run = db.execute("SELECT * FROM resource_title_governance_runs WHERE id = ?", (run_id,)).fetchone()
         if run is None or run["status"] != "running" or run["worker_token"] != worker_token:
@@ -284,6 +353,13 @@ def execute_title_governance_run(run_id: int, worker_token: str) -> None:
             }
             for row in rows
         ]
+        heartbeat = threading.Thread(
+            target=_heartbeat_title_governance_run,
+            args=(run_id, worker_token, heartbeat_stop),
+            name=f"title-governance-heartbeat-{run_id}",
+            daemon=True,
+        )
+        heartbeat.start()
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="title-extract") as pool:
             futures = {pool.submit(inspect_resource, row): row["resource_id"] for row in extraction_rows}
             for completed, future in enumerate(as_completed(futures), start=1):
@@ -351,6 +427,9 @@ def execute_title_governance_run(run_id: int, worker_token: str) -> None:
         )
         db.commit()
     finally:
+        heartbeat_stop.set()
+        if heartbeat is not None:
+            heartbeat.join(timeout=2)
         db.close()
 
 
@@ -362,6 +441,21 @@ def serialize_title_governance_run(db: sqlite3.Connection, run_id: int, owner_id
     if run is None:
         return None
     owner = db.execute("SELECT * FROM users WHERE id = ?", (owner_id,)).fetchone()
+    if run["status"] != "ready":
+        # Progress polling only needs counters; loading every item on each tick
+        # made large runs expensive while extraction was still in progress.
+        return {
+            "id": int(run["id"]),
+            "status": run["status"],
+            "total": int(run["total"]),
+            "completed": int(run["completed"]),
+            "summary": json.loads(run["summary_json"] or "{}"),
+            "error_message": run["error_message"],
+            "created_at": run["created_at"],
+            "updated_at": run["updated_at"],
+            "finished_at": run["finished_at"],
+            "items": [],
+        }
     items = []
     item_rows = db.execute(
         """SELECT i.*, v.png_path
@@ -372,14 +466,17 @@ def serialize_title_governance_run(db: sqlite3.Connection, run_id: int, owner_id
     ).fetchall()
     resource_ids = [int(row["resource_id"]) for row in item_rows]
     resources_by_id: dict[int, sqlite3.Row] = {}
-    if resource_ids:
-        placeholders = ",".join("?" for _ in resource_ids)
-        resources_by_id = {
+    for offset in range(0, len(resource_ids), 500):
+        chunk = resource_ids[offset:offset + 500]
+        if not chunk:
+            continue
+        placeholders = ",".join("?" for _ in chunk)
+        resources_by_id.update({
             int(row["id"]): row
             for row in db.execute(
-                f"SELECT * FROM resources WHERE id IN ({placeholders})", resource_ids
+                f"SELECT * FROM resources WHERE id IN ({placeholders})", chunk
             ).fetchall()
-        }
+        })
     for row in item_rows:
         flags = json.loads(row["flags_json"] or "[]")
         resource = resources_by_id.get(int(row["resource_id"]))
@@ -387,6 +484,25 @@ def serialize_title_governance_run(db: sqlite3.Connection, run_id: int, owner_id
             owner is not None and resource is not None and resource["deleted_at"] is None
             and can_view_resource(db, resource, owner)
         )
+        if not can_preview:
+            items.append({
+                "resource_id": int(row["resource_id"]),
+                "current_name": "",
+                "extracted_title": "",
+                "status": "permission_revoked",
+                "flags": [],
+                "needs_review": False,
+                "current_version_no": int(row["current_version_no"]),
+                "message": "当前无权查看该素材，或素材已删除",
+                "decision": "pending",
+                "confirmed_name": None,
+                "decided_at": None,
+                "applied_name": None,
+                "applied_at": row["applied_at"],
+                "preview_url": None,
+                "original_preview_url": None,
+            })
+            continue
         preview_url = asset_preview_url(row["png_path"], thumb=True) if can_preview and row["png_path"] else None
         original_preview_url = asset_preview_url(row["png_path"]) if can_preview and row["png_path"] else None
         if can_preview and row["png_path"] and not preview_url:
@@ -650,3 +766,113 @@ def apply_title_governance_items(
         )
         applied.append(int(item["resource_id"]))
     return {"applied": applied, "run": serialize_title_governance_run(db, run_id, int(owner["id"]))}
+
+
+def reconcile_title_governance_after_title_commit(
+    db: sqlite3.Connection,
+    *,
+    owner_id: int,
+    resource_id: int,
+    resource_name: str,
+    version_id: int,
+    version_no: int,
+    ppt_path: str,
+) -> None:
+    """Settle the matching item after a title correction creates the new version.
+
+    Correction does not call the normal "apply confirmed name" endpoint, but it
+    has already published the new title. Leaving the old snapshot pending makes
+    the page keep showing the wrong title and offers a stale correction again.
+    Only the current owner's latest ready run is touched; all other pending
+    decisions in that run are preserved.
+    """
+    run = db.execute(
+        """SELECT id FROM resource_title_governance_runs
+           WHERE owner_id = ? AND status = 'ready' ORDER BY id DESC LIMIT 1""",
+        (owner_id,),
+    ).fetchone()
+    if run is None:
+        return
+    item = db.execute(
+        "SELECT resource_id FROM resource_title_governance_items WHERE run_id = ? AND resource_id = ?",
+        (int(run["id"]), resource_id),
+    ).fetchone()
+    if item is None:
+        return
+    _settle_title_governance_item(
+        db,
+        run_id=int(run["id"]),
+        resource_id=resource_id,
+        resource_name=resource_name,
+        version_id=version_id,
+        version_no=version_no,
+        ppt_path=ppt_path,
+    )
+
+
+def _settle_title_governance_item(
+    db: sqlite3.Connection,
+    *,
+    run_id: int,
+    resource_id: int,
+    resource_name: str,
+    version_id: int,
+    version_no: int,
+    ppt_path: str,
+) -> None:
+    ts = now_iso()
+    db.execute(
+        """UPDATE resource_title_governance_items
+           SET current_name = ?, extracted_title = ?, status = 'same', flags_json = '[]',
+               current_version_no = ?, source_version_id = ?, ppt_ref = ?, message = '',
+               decision = 'confirmed', confirmed_name = ?, decided_at = ?,
+               applied_name = ?, applied_at = ?
+           WHERE run_id = ? AND resource_id = ?""",
+        (
+            resource_name, resource_name, version_no, version_id, ppt_path,
+            resource_name, ts, resource_name, ts, run_id, resource_id,
+        ),
+    )
+
+
+def reconcile_latest_title_governance_title_versions(db: sqlite3.Connection, owner_id: int) -> bool:
+    """Lazily settle title corrections committed before reconciliation existed.
+
+    No schema marker was stored for those commits, but the version change note
+    created by both title-correction paths carries a stable prefix. Only the
+    owner's current ready run is updated, and only when its item still points
+    at an older version. This turns the already-written title into "applied"
+    on the next poll instead of forcing a destructive re-extraction.
+    """
+    run = db.execute(
+        """SELECT id FROM resource_title_governance_runs
+           WHERE owner_id = ? AND status = 'ready' ORDER BY id DESC LIMIT 1""",
+        (owner_id,),
+    ).fetchone()
+    if run is None:
+        return False
+    rows = db.execute(
+        """SELECT i.resource_id, r.name AS resource_name,
+                  v.id AS version_id, v.version_no AS version_no, v.ppt_path
+           FROM resource_title_governance_items i
+           JOIN resource_title_governance_runs rr ON rr.id = i.run_id
+           JOIN resources r ON r.id = i.resource_id AND r.deleted_at IS NULL
+           JOIN resource_versions v ON v.resource_id = r.id
+                AND v.version_no = r.current_version AND v.deleted_at IS NULL
+           WHERE i.run_id = ? AND rr.owner_id = ? AND rr.status = 'ready'
+             AND i.current_version_no != r.current_version
+             AND v.created_by = ?
+             AND (v.change_note LIKE '纠正页面标题：%' OR v.change_note LIKE '标准模板重做：%')""",
+        (int(run["id"]), owner_id, owner_id),
+    ).fetchall()
+    for row in rows:
+        _settle_title_governance_item(
+            db,
+            run_id=int(run["id"]),
+            resource_id=int(row["resource_id"]),
+            resource_name=str(row["resource_name"] or ""),
+            version_id=int(row["version_id"]),
+            version_no=int(row["version_no"]),
+            ppt_path=str(row["ppt_path"] or ""),
+        )
+    return bool(rows)
