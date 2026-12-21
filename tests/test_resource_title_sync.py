@@ -198,8 +198,13 @@ class ResourceTitleSyncTests(unittest.TestCase):
             "manage_user_tags": [],
         }
 
-    def make_ready_session(self, resource_id: int, name: str) -> tuple[str, dict]:
-        result = create_title_sync_preview(self.db, resource_id, name, self.owner)
+    def make_ready_session(
+        self, resource_id: int, name: str, *, rebuild_from_template: bool = False, template_id: int | None = None,
+    ) -> tuple[str, dict]:
+        result = create_title_sync_preview(
+            self.db, resource_id, name, self.owner,
+            template_id=template_id, rebuild_from_template=rebuild_from_template,
+        )
         self.assertTrue(result["supported"], result)
         session_id = result["session_id"]
         directory = _resource_import_root() / session_id
@@ -318,6 +323,44 @@ class ResourceTitleSyncTests(unittest.TestCase):
             create_title_sync_preview(self.db, resource_id, "新标题", self.owner, template_id=usable)
         self.assertEqual(forbidden.exception.status_code, 403)
         self.assertEqual({path.name for path in imports.iterdir() if path.is_dir()}, before)
+
+    def test_rebuild_preview_uses_template_page_and_replaces_old_content_as_new_version(self):
+        resource_id = self.insert_resource(title="旧页面正文标题", placeholder=False)
+        template_id = self.insert_template()
+        old_ppt = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0]
+        )
+        old_bytes = old_ppt.read_bytes()
+        session_id, _ = self.make_ready_session(
+            resource_id, "模板生成的新标题", rebuild_from_template=True, template_id=template_id,
+        )
+        session_dir = _resource_import_root() / session_id
+        generated = Presentation(session_dir / "title_sync_source.pptx").slides[0]
+        self.assertEqual(generated.shapes.title.text, "模板生成的新标题")
+        self.assertFalse(any(
+            getattr(shape, "has_text_frame", False) and "旧页面正文标题" in shape.text
+            for shape in generated.shapes
+        ))
+        self.assertEqual(old_ppt.read_bytes(), old_bytes)
+        generic = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+            json=self.metadata("另一个名字"),
+        )
+        self.assertEqual(generic.status_code, 400, generic.text)
+        response = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit-rebuild",
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["version_no"], 2)
+        current = self.db.execute(
+            "SELECT name, current_version FROM resources WHERE id = ?", (resource_id,),
+        ).fetchone()
+        self.assertEqual((current["name"], current["current_version"]), ("模板生成的新标题", 2))
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0],
+            2,
+        )
+        self.assertEqual(old_ppt.read_bytes(), old_bytes)
 
     def test_preview_validates_name_and_management_permission(self):
         resource_id = self.insert_resource()

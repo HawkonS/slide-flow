@@ -20,7 +20,7 @@ from app.core.ppt_modules.titles import (
     extract_pptx_titles,
     replace_pptx_title,
 )
-from app.db import known_font_aliases
+from app.db import known_font_aliases, now_iso
 from app.schemas.resources import MetadataPayload
 from app.services.common import _json_loads
 from app.services.files import _resource_file_abs, materialization_scope
@@ -40,6 +40,7 @@ TITLE_SYNC_PURPOSE = "title_sync"
 _NAME_WHITESPACE_RE = re.compile(r"[\s\u200b-\u200d\ufeff]+")
 
 _UNSUPPORTED_MESSAGES = {
+    "template_required": "请先选择一个标准模板",
     "no_title_placeholder": "该页没有标准标题占位符，请选择一个带标题占位符的标准模板作为标题样式",
     "not_single_slide": "仅单页 PPT 支持标题联动",
     "source_unavailable": "找不到当前版本的 PPT 源文件，无法同步标题",
@@ -105,6 +106,7 @@ def create_title_sync_preview(
     raw_name: str,
     user: sqlite3.Row,
     template_id: int | None = None,
+    rebuild_from_template: bool = False,
 ) -> dict[str, Any]:
     """Rewrite a temporary copy of the current version and open a render session.
 
@@ -118,13 +120,15 @@ def create_title_sync_preview(
     resource = _resource_row(db, resource_id)
     if not can_manage_resource(db, resource, user):
         raise HTTPException(403, "无管理权限")
+    if rebuild_from_template and template_id is None:
+        return _unsupported("template_required")
     version = _version_row(db, resource_id)
     font_names = [str(value) for value in _json_loads(version["font_names"], []) if str(value).strip()]
     missing = sorted(
         {str(value) for value in _json_loads(version["missing_fonts"], []) if str(value).strip()}
         | set(missing_fonts(font_names, known_font_aliases(db)))
     )
-    if missing:
+    if missing and not rebuild_from_template:
         return _unsupported("missing_fonts")
 
     session_id: str | None = None
@@ -133,9 +137,6 @@ def create_title_sync_preview(
     removed_title = ""
     try:
         with materialization_scope():
-            source_path = _resource_file_abs(version["ppt_path"])
-            if source_path is None or not source_path.is_file():
-                return _unsupported("source_unavailable")
             template_row = None
             template_path = None
             if template_id is not None:
@@ -146,12 +147,21 @@ def create_title_sync_preview(
                 template_path = _resource_file_abs(template_row["office_path"])
                 if template_path is None or not template_path.is_file():
                     return _unsupported("template_source_unavailable")
+            if rebuild_from_template and template_path is not None:
+                source_path = template_path
+            else:
+                source_path = _resource_file_abs(version["ppt_path"])
+                if source_path is None or not source_path.is_file():
+                    return _unsupported("source_unavailable")
             session_id, temp_dir = reserve_resource_import_directory(
                 required_bytes=max(1, source_path.stat().st_size),
             )
             target_path = temp_dir / "title_sync_source.pptx"
             try:
-                if template_id is None:
+                if rebuild_from_template and template_path is not None:
+                    old_title = replace_pptx_title(template_path, target_path, name)
+                    removed_title = ""
+                elif template_id is None:
                     old_title = replace_pptx_title(source_path, target_path, name)
                 elif template_path is not None:
                     applied = apply_template_title(source_path, template_path, target_path, name)
@@ -162,6 +172,13 @@ def create_title_sync_preview(
                     return _unsupported("template_source_unavailable")
             except TitleEditError as exc:
                 shutil.rmtree(temp_dir, ignore_errors=True)
+                if rebuild_from_template:
+                    reason = {
+                        "no_title_placeholder": "template_no_title_placeholder",
+                        "not_single_slide": "template_not_single_slide",
+                        "source_unavailable": "template_source_unavailable",
+                    }.get(exc.reason, exc.reason)
+                    return _unsupported(reason)
                 return _unsupported(exc.reason)
             if template_id is None and old_title == name:
                 shutil.rmtree(temp_dir, ignore_errors=True)
@@ -181,6 +198,7 @@ def create_title_sync_preview(
                 "base_png_path": str(version["png_path"] or ""),
                 "target_name": name,
                 "old_title": old_title,
+                "rebuild_from_template": bool(rebuild_from_template),
                 "temp_dir": str(temp_dir),
                 "source_path": str(target_path),
                 "slide_count": 1,
@@ -226,6 +244,8 @@ def commit_title_sync_sync(
     """Apply the edited metadata and iterate to the rendered title version atomically."""
     if session.get("purpose") != TITLE_SYNC_PURPOSE:
         raise HTTPException(400, "该会话不是标题同步预览")
+    if session.get("rebuild_from_template"):
+        raise HTTPException(400, "标准模板重做预览请使用专用确认接口")
     if int(session.get("resource_id") or 0) != int(resource_id):
         raise HTTPException(404, "标题预览与当前素材不匹配")
     target_name = normalize_title_sync_name(payload.name)
@@ -269,9 +289,51 @@ def commit_title_sync_sync(
     )
 
 
+def commit_template_rebuild_sync(
+    session_id: str,
+    resource_id: int,
+    user: sqlite3.Row,
+    db: sqlite3.Connection,
+    session: dict[str, Any],
+) -> dict[str, Any]:
+    """Publish a template-based replacement as the next version without changing metadata except the name."""
+    if session.get("purpose") != TITLE_SYNC_PURPOSE or not session.get("rebuild_from_template"):
+        raise HTTPException(400, "该会话不是标准模板重做预览")
+    if int(session.get("resource_id") or 0) != int(resource_id):
+        raise HTTPException(404, "模板预览与当前素材不匹配")
+    target_name = normalize_title_sync_name(str(session.get("target_name") or ""))
+    resource = _resource_row(db, resource_id)
+    if not can_manage_resource(db, resource, user):
+        raise HTTPException(403, "无管理权限")
+
+    def apply_name(commit_db: sqlite3.Connection) -> None:
+        commit_db.execute(
+            "UPDATE resources SET name = ?, updated_by = ?, updated_at = ? WHERE id = ?",
+            (target_name, int(user["id"]), now_iso(), resource_id),
+        )
+        commit_db.execute("DELETE FROM resource_fingerprints WHERE resource_id = ?", (resource_id,))
+        commit_db.execute("DELETE FROM resource_text_fingerprints WHERE resource_id = ?", (resource_id,))
+
+    return _commit_resource_iteration_sync(
+        session_id,
+        resource_id,
+        {
+            "change_note": f"标准模板重做：{target_name}"[:500],
+            "inherit_personal_remarks": False,
+            "inherit_common_remark": False,
+        },
+        user,
+        db,
+        session,
+        allow_title_sync=True,
+        before_commit=apply_name,
+    )
+
+
 __all__ = [
     "TITLE_SYNC_PURPOSE",
     "normalize_title_sync_name",
     "create_title_sync_preview",
     "commit_title_sync_sync",
+    "commit_template_rebuild_sync",
 ]

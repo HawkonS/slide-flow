@@ -18,7 +18,7 @@ from app.config import (
 from app.core.bootstrap import prepare_initial_admin
 from app.core.fonts import normalize_font_name
 
-DB_SCHEMA_VERSION = 38
+DB_SCHEMA_VERSION = 41
 
 
 def is_sqlite_busy_error(exc: BaseException) -> bool:
@@ -890,6 +890,42 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_task_events_created_at
                 ON task_events(created_at);
 
+            CREATE TABLE IF NOT EXISTS resource_title_governance_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'queued',
+                total INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                error_message TEXT NOT NULL DEFAULT '',
+                worker_token TEXT,
+                lease_until TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_title_governance_runs_owner
+                ON resource_title_governance_runs(owner_id, id);
+
+            CREATE TABLE IF NOT EXISTS resource_title_governance_items (
+                run_id INTEGER NOT NULL REFERENCES resource_title_governance_runs(id) ON DELETE CASCADE,
+                resource_id INTEGER NOT NULL,
+                current_name TEXT NOT NULL,
+                extracted_title TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                flags_json TEXT NOT NULL DEFAULT '[]',
+                current_version_no INTEGER NOT NULL,
+                source_version_id INTEGER,
+                ppt_ref TEXT NOT NULL DEFAULT '',
+                message TEXT NOT NULL DEFAULT '',
+                decision TEXT NOT NULL DEFAULT 'pending',
+                confirmed_name TEXT,
+                decided_at TEXT,
+                applied_name TEXT,
+                applied_at TEXT,
+                PRIMARY KEY (run_id, resource_id)
+            );
+
             CREATE TABLE IF NOT EXISTS runtime_state (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -1110,6 +1146,28 @@ def _migrate_schema(db: sqlite3.Connection, schema_version: int) -> None:
         _migrate_normalized_content_tags(db)
     _migrate_normalized_user_tags(db)
     _migrate_departments(db)
+    governance_item_columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(resource_title_governance_items)").fetchall()
+    }
+    if governance_item_columns:
+        if "decision" not in governance_item_columns:
+            db.execute(
+                "ALTER TABLE resource_title_governance_items ADD COLUMN decision TEXT NOT NULL DEFAULT 'pending'"
+            )
+        if "confirmed_name" not in governance_item_columns:
+            db.execute("ALTER TABLE resource_title_governance_items ADD COLUMN confirmed_name TEXT")
+        if "decided_at" not in governance_item_columns:
+            db.execute("ALTER TABLE resource_title_governance_items ADD COLUMN decided_at TEXT")
+    governance_run_columns = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(resource_title_governance_runs)").fetchall()
+    }
+    if governance_run_columns:
+        if "worker_token" not in governance_run_columns:
+            db.execute("ALTER TABLE resource_title_governance_runs ADD COLUMN worker_token TEXT")
+        if "lease_until" not in governance_run_columns:
+            db.execute("ALTER TABLE resource_title_governance_runs ADD COLUMN lease_until TEXT")
     font_task_columns = {
         row["name"]
         for row in db.execute("PRAGMA table_info(renderer_font_tasks)").fetchall()

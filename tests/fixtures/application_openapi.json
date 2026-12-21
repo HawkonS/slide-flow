@@ -5956,6 +5956,169 @@
         }
       }
     },
+    "/api/resources/duplicates/scan": {
+      "post": {
+        "summary": "Scan Resource Duplicates",
+        "operationId": "scan_resource_duplicates_api_resources_duplicates_scan_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Scan Resource Duplicates Api Resources Duplicates Scan Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/duplicates/ignores": {
+      "get": {
+        "summary": "List Duplicate Ignores",
+        "operationId": "list_duplicate_ignores_api_resources_duplicates_ignores_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response List Duplicate Ignores Api Resources Duplicates Ignores Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Ignore Duplicate Group Route",
+        "operationId": "ignore_duplicate_group_route_api_resources_duplicates_ignores_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Ignore Duplicate Group Route Api Resources Duplicates Ignores Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/duplicates/ignores/{ignore_id}": {
+      "delete": {
+        "summary": "Restore Duplicate Ignore",
+        "operationId": "restore_duplicate_ignore_api_resources_duplicates_ignores__ignore_id__delete",
+        "parameters": [
+          {
+            "name": "ignore_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Ignore Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Restore Duplicate Ignore Api Resources Duplicates Ignores  Ignore Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/duplicates/merge": {
+      "post": {
+        "summary": "Merge Resource Duplicates",
+        "operationId": "merge_resource_duplicates_api_resources_duplicates_merge_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Merge Resource Duplicates Api Resources Duplicates Merge Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resources/{resource_id}/neighbors": {
       "get": {
         "summary": "Get Resource Neighbors",
@@ -7629,169 +7792,6 @@
         }
       }
     },
-    "/api/resources/duplicates/scan": {
-      "post": {
-        "summary": "Scan Resource Duplicates",
-        "operationId": "scan_resource_duplicates_api_resources_duplicates_scan_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Scan Resource Duplicates Api Resources Duplicates Scan Post"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/resources/duplicates/ignores": {
-      "get": {
-        "summary": "List Duplicate Ignores",
-        "operationId": "list_duplicate_ignores_api_resources_duplicates_ignores_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response List Duplicate Ignores Api Resources Duplicates Ignores Get"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "summary": "Ignore Duplicate Group Route",
-        "operationId": "ignore_duplicate_group_route_api_resources_duplicates_ignores_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Payload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Ignore Duplicate Group Route Api Resources Duplicates Ignores Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/resources/duplicates/ignores/{ignore_id}": {
-      "delete": {
-        "summary": "Restore Duplicate Ignore",
-        "operationId": "restore_duplicate_ignore_api_resources_duplicates_ignores__ignore_id__delete",
-        "parameters": [
-          {
-            "name": "ignore_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Ignore Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Restore Duplicate Ignore Api Resources Duplicates Ignores  Ignore Id  Delete"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/resources/duplicates/merge": {
-      "post": {
-        "summary": "Merge Resource Duplicates",
-        "operationId": "merge_resource_duplicates_api_resources_duplicates_merge_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Payload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Merge Resource Duplicates Api Resources Duplicates Merge Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/resources/{resource_id}/page-title": {
       "get": {
         "summary": "Get Resource Page Title",
@@ -7928,6 +7928,312 @@
                   "additionalProperties": true,
                   "title": "Response Commit Resource Title Sync Api Resources  Resource Id  Title Sync  Session Id  Commit Post"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resources/{resource_id}/title-sync/{session_id}/commit-rebuild": {
+      "post": {
+        "summary": "Commit Resource Template Rebuild",
+        "operationId": "commit_resource_template_rebuild_api_resources__resource_id__title_sync__session_id__commit_rebuild_post",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Commit Resource Template Rebuild Api Resources  Resource Id  Title Sync  Session Id  Commit Rebuild Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/latest": {
+      "get": {
+        "summary": "Get Latest Title Governance Run",
+        "operationId": "get_latest_title_governance_run_api_resource_governance_title_runs_latest_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs": {
+      "post": {
+        "summary": "Start Title Governance Run",
+        "operationId": "start_title_governance_run_api_resource_governance_title_runs_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/{run_id}": {
+      "get": {
+        "summary": "Get Title Governance Run",
+        "operationId": "get_title_governance_run_api_resource_governance_title_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/{run_id}/apply": {
+      "post": {
+        "summary": "Apply Title Governance Run",
+        "operationId": "apply_title_governance_run_api_resource_governance_title_runs__run_id__apply_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TitleGovernanceApplyPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/{run_id}/confirm-unflagged": {
+      "post": {
+        "summary": "Confirm Unflagged Title Governance Run",
+        "operationId": "confirm_unflagged_title_governance_run_api_resource_governance_title_runs__run_id__confirm_unflagged_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/{run_id}/items/bulk": {
+      "post": {
+        "summary": "Bulk Decide Title Governance Items",
+        "operationId": "bulk_decide_title_governance_items_api_resource_governance_title_runs__run_id__items_bulk_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TitleGovernanceBulkDecisionPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resource-governance/title-runs/{run_id}/items/{resource_id}": {
+      "patch": {
+        "summary": "Decide Title Governance Item Api",
+        "operationId": "decide_title_governance_item_api_api_resource_governance_title_runs__run_id__items__resource_id__patch",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Resource Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TitleGovernanceDecisionPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -10001,6 +10307,87 @@
         }
       }
     },
+    "/api/ai-tagging/tasks/batch-apply": {
+      "post": {
+        "summary": "Apply Tags Batch",
+        "operationId": "apply_tags_batch_api_ai_tagging_tasks_batch_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchApplyTaggingPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Apply Tags Batch Api Ai Tagging Tasks Batch Apply Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai-tagging/tasks/apply-pending": {
+      "post": {
+        "summary": "Apply Pending Tags",
+        "description": "Apply every completed, still-pending suggestion visible to the caller.",
+        "operationId": "apply_pending_tags_api_ai_tagging_tasks_apply_pending_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyPendingTaggingPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Apply Pending Tags Api Ai Tagging Tasks Apply Pending Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/downloads/create": {
       "post": {
         "summary": "Create Download Task",
@@ -11609,87 +11996,6 @@
           }
         }
       }
-    },
-    "/api/ai-tagging/tasks/batch-apply": {
-      "post": {
-        "summary": "Apply Tags Batch",
-        "operationId": "apply_tags_batch_api_ai_tagging_tasks_batch_apply_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BatchApplyTaggingPayload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Apply Tags Batch Api Ai Tagging Tasks Batch Apply Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/ai-tagging/tasks/apply-pending": {
-      "post": {
-        "summary": "Apply Pending Tags",
-        "description": "Apply every completed, still-pending suggestion visible to the caller.",
-        "operationId": "apply_pending_tags_api_ai_tagging_tasks_apply_pending_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApplyPendingTaggingPayload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Apply Pending Tags Api Ai Tagging Tasks Apply Pending Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -11710,6 +12016,25 @@
           "items"
         ],
         "title": "AdminConfigUpdatePayload"
+      },
+      "ApplyPendingTaggingPayload": {
+        "properties": {
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApplyPendingTaggingPayload"
       },
       "ApplyTaggingPayload": {
         "properties": {
@@ -11740,6 +12065,25 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ApplyTaggingPayload"
+      },
+      "BatchApplyTaggingPayload": {
+        "properties": {
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Task Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_ids"
+        ],
+        "title": "BatchApplyTaggingPayload"
       },
       "BatchTaggingPayload": {
         "properties": {
@@ -14137,6 +14481,112 @@
         ],
         "title": "TemplateSubjectOrderPayload"
       },
+      "TitleGovernanceApplyPayload": {
+        "properties": {
+          "resource_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Resource Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "resource_ids"
+        ],
+        "title": "TitleGovernanceApplyPayload"
+      },
+      "TitleGovernanceBulkDecisionItem": {
+        "properties": {
+          "resource_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Resource Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "resource_id"
+        ],
+        "title": "TitleGovernanceBulkDecisionItem"
+      },
+      "TitleGovernanceBulkDecisionPayload": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "ignore"
+            ],
+            "title": "Action"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TitleGovernanceBulkDecisionItem"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "items"
+        ],
+        "title": "TitleGovernanceBulkDecisionPayload"
+      },
+      "TitleGovernanceDecisionPayload": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "ignore",
+              "reset"
+            ],
+            "title": "Action"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "TitleGovernanceDecisionPayload"
+      },
       "TitleSyncPreviewPayload": {
         "properties": {
           "name": {
@@ -14154,6 +14604,11 @@
               }
             ],
             "title": "Template Id"
+          },
+          "rebuild_from_template": {
+            "type": "boolean",
+            "title": "Rebuild From Template",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -14434,44 +14889,6 @@
           "type"
         ],
         "title": "ValidationError"
-      },
-      "ApplyPendingTaggingPayload": {
-        "properties": {
-          "owner_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "ApplyPendingTaggingPayload"
-      },
-      "BatchApplyTaggingPayload": {
-        "properties": {
-          "task_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "maxItems": 1000,
-            "minItems": 1,
-            "title": "Task Ids"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "task_ids"
-        ],
-        "title": "BatchApplyTaggingPayload"
       }
     }
   }

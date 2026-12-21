@@ -19,6 +19,7 @@ from app.services.resource_import.render_tasks import cleanup_terminal_render_ta
 from app.services.tasks.retention import task_archive_loop
 from app.services.tasks.feishu_sync import directory_sync_schedule_loop
 from app.services.tasks.runtime import _ai_tagging_executor, _heavy_executor
+from app.services.resource_title_governance import recover_interrupted_title_governance_runs, shutdown_title_governance
 
 
 @asynccontextmanager
@@ -31,6 +32,7 @@ async def lifespan(app):
         )
     )
     init_db()
+    recover_interrupted_title_governance_runs()
     _cleanup_expired_resource_imports()
     cleanup_terminal_render_task_objects()
     _init_allowed_file_dirs()
@@ -53,3 +55,4 @@ async def lifespan(app):
         await close_model_clients()
         _heavy_executor.shutdown(wait=False, cancel_futures=False)
         _ai_tagging_executor.shutdown(wait=False, cancel_futures=False)
+        shutdown_title_governance()

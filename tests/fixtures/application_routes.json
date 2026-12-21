@@ -1116,6 +1116,46 @@
     ]
   },
   {
+    "path": "/api/resources/duplicates/scan",
+    "name": "scan_resource_duplicates",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resources/duplicates/ignores",
+    "name": "list_duplicate_ignores",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "/api/resources/duplicates/ignores",
+    "name": "ignore_duplicate_group_route",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resources/duplicates/ignores/{ignore_id}",
+    "name": "restore_duplicate_ignore",
+    "kind": "http",
+    "methods": [
+      "DELETE"
+    ]
+  },
+  {
+    "path": "/api/resources/duplicates/merge",
+    "name": "merge_resource_duplicates",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/resources/{resource_id}/neighbors",
     "name": "get_resource_neighbors",
     "kind": "http",
@@ -1308,46 +1348,6 @@
     ]
   },
   {
-    "path": "/api/resources/duplicates/scan",
-    "name": "scan_resource_duplicates",
-    "kind": "http",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/resources/duplicates/ignores",
-    "name": "list_duplicate_ignores",
-    "kind": "http",
-    "methods": [
-      "GET"
-    ]
-  },
-  {
-    "path": "/api/resources/duplicates/ignores",
-    "name": "ignore_duplicate_group_route",
-    "kind": "http",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/resources/duplicates/ignores/{ignore_id}",
-    "name": "restore_duplicate_ignore",
-    "kind": "http",
-    "methods": [
-      "DELETE"
-    ]
-  },
-  {
-    "path": "/api/resources/duplicates/merge",
-    "name": "merge_resource_duplicates",
-    "kind": "http",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
     "path": "/api/resources/{resource_id}/page-title",
     "name": "get_resource_page_title",
     "kind": "http",
@@ -1369,6 +1369,70 @@
     "kind": "http",
     "methods": [
       "POST"
+    ]
+  },
+  {
+    "path": "/api/resources/{resource_id}/title-sync/{session_id}/commit-rebuild",
+    "name": "commit_resource_template_rebuild",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/latest",
+    "name": "get_latest_title_governance_run",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs",
+    "name": "start_title_governance_run",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/{run_id}",
+    "name": "get_title_governance_run",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/{run_id}/apply",
+    "name": "apply_title_governance_run",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/{run_id}/confirm-unflagged",
+    "name": "confirm_unflagged_title_governance_run",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/{run_id}/items/bulk",
+    "name": "bulk_decide_title_governance_items",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/resource-governance/title-runs/{run_id}/items/{resource_id}",
+    "name": "decide_title_governance_item_api",
+    "kind": "http",
+    "methods": [
+      "PATCH"
     ]
   },
   {
@@ -1692,6 +1756,22 @@
     ]
   },
   {
+    "path": "/api/ai-tagging/tasks/batch-apply",
+    "name": "apply_tags_batch",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
+    "path": "/api/ai-tagging/tasks/apply-pending",
+    "name": "apply_pending_tags",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/downloads/create",
     "name": "create_download_task",
     "kind": "http",
@@ -1991,22 +2071,6 @@
     "kind": "http",
     "methods": [
       "GET"
-    ]
-  },
-  {
-    "path": "/api/ai-tagging/tasks/batch-apply",
-    "name": "apply_tags_batch",
-    "kind": "http",
-    "methods": [
-      "POST"
-    ]
-  },
-  {
-    "path": "/api/ai-tagging/tasks/apply-pending",
-    "name": "apply_pending_tags",
-    "kind": "http",
-    "methods": [
-      "POST"
     ]
   }
 ]

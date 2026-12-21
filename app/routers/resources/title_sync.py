@@ -16,6 +16,7 @@ from app.services.resource_import.validation import _require_resource_import_ori
 from app.services.resource_title_sync import (
     TITLE_SYNC_PURPOSE,
     commit_title_sync_sync,
+    commit_template_rebuild_sync,
     create_title_sync_preview,
     extract_resource_page_title,
 )
@@ -48,6 +49,7 @@ async def preview_resource_title_sync(
         payload.name,
         user,
         payload.template_id,
+        payload.rebuild_from_template,
     )
 
 
@@ -87,6 +89,31 @@ async def commit_resource_title_sync(
         session_id,
         resource_id,
         payload,
+        user,
+        db,
+        session,
+    )
+    return _title_sync_response(db, resource_id, user, result)
+
+
+@router.post("/api/resources/{resource_id}/title-sync/{session_id}/commit-rebuild")
+async def commit_resource_template_rebuild(
+    resource_id: int,
+    session_id: str,
+    user: sqlite3.Row = Depends(require_user),
+    db: sqlite3.Connection = Depends(db_dep),
+    session: dict[str, Any] = Depends(_resource_import_locked_session),
+    _: None = Depends(_require_resource_import_origin),
+) -> dict[str, Any]:
+    if "commit_result" in session:
+        receipt = session["commit_result"]
+        if int(receipt.get("resource_id") or 0) != int(resource_id):
+            raise HTTPException(404, "模板重做结果与当前素材不匹配")
+        return _title_sync_response(db, resource_id, user, receipt)
+    result = await _run_resource_import_job(
+        commit_template_rebuild_sync,
+        session_id,
+        resource_id,
         user,
         db,
         session,

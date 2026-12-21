@@ -64,6 +64,26 @@ class MetadataPayload(ApiPayload):
 class TitleSyncPreviewPayload(ApiPayload):
     name: str
     template_id: int | None = Field(default=None, gt=0)
+    rebuild_from_template: bool = False
+
+
+class TitleGovernanceDecisionPayload(ApiPayload):
+    action: Literal["confirm", "ignore", "reset"]
+    name: str | None = Field(default=None, max_length=120)
+
+
+class TitleGovernanceBulkDecisionItem(ApiPayload):
+    resource_id: Annotated[int, Field(gt=0)]
+    name: str | None = Field(default=None, max_length=120)
+
+
+class TitleGovernanceBulkDecisionPayload(ApiPayload):
+    action: Literal["confirm", "ignore"]
+    items: list[TitleGovernanceBulkDecisionItem] = Field(..., min_length=1, max_length=1000)
+
+
+class TitleGovernanceApplyPayload(ApiPayload):
+    resource_ids: list[Annotated[int, Field(gt=0)]] = Field(..., min_length=1, max_length=5000)
 
 
 class ShareLinkPayload(ApiPayload):
