@@ -14,6 +14,7 @@ import {
   MessageSquareDiff,
   Save,
   Shuffle,
+  Upload,
 } from "lucide-react";
 import {
   useMutation,
@@ -39,6 +40,7 @@ import { Tooltip, TooltipContent, TooltipPortal, TooltipTrigger } from "@/compon
 import { RichTextEditor } from "@/components/resource/RichTextEditor";
 import { PageOrderGrid } from "./PageOrderGrid";
 import { ResourcePicker, PickerResource } from "./ResourcePicker";
+import { ShowMergeDialog } from "./ShowMergeDialog";
 import { cn } from "@/lib/utils";
 import { api, fetchResourceDiff, iterateShow, iterateUpgradeShow, updateShowResources } from "@/lib/api";
 import {
@@ -102,7 +104,7 @@ interface ShowUpgradeDialogProps {
 }
 
 type View = "list" | "detail";
-type TabMode = "upgrade" | "reorganize" | "order";
+type TabMode = "upgrade" | "reorganize" | "order" | "existing" | "upload";
 
 interface OrganizedResource {
   id: number;
@@ -568,6 +570,15 @@ export function ShowUpgradeDialog({
       {draftChip}
     </>
   );
+  const panelIntro = activeTab === "upgrade"
+    ? { title: "资源升级", description: "将页面里引用的素材升级到新版本，核对改动后创建新版本。", meta: `${updates.length} 待升级` }
+    : activeTab === "reorganize"
+      ? { title: "组织页面", description: "增删当前放映里的页面，按需整理内容。", meta: `${organizedResources.length} 页` }
+      : activeTab === "order"
+        ? { title: "调整顺序", description: "拖动卡片调整播放顺序；仅调整顺序会直接保存当前放映，不创建新版本。", meta: hasOrderOnlyChange ? "顺序已调整" : `${organizedResources.length} 页` }
+        : activeTab === "existing"
+          ? { title: "从已有放映选择", description: "选择另一份放映的最新版本，把它作为当前放映的下一版本。", meta: "会删除来源" }
+          : { title: "上传新文件", description: "上传一份新 PPT，经过单页素材导入流程后自动发布为当前放映的下一版本。", meta: "保留旧版本" };
   const content = (
     <>
         {/* 弹窗模式才需要自己的标题栏；页面模式由外层页头承担 */}
@@ -579,11 +590,13 @@ export function ShowUpgradeDialog({
         )}
 
         <div className="shrink-0 border-b px-6 py-3">
-          <nav aria-label="版本迭代操作" className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          <nav aria-label="版本迭代操作" className="grid grid-cols-2 gap-1.5 sm:gap-2 lg:grid-cols-5">
             {([
               { id: "upgrade" as const, icon: ArrowUpCircle, title: "资源升级", hint: "带入新版本的资源", meta: `${updates.length} 待升级` },
               { id: "reorganize" as const, icon: ListPlus, title: "组织页面", hint: "增删页面", meta: `${organizedResources.length} 页` },
               { id: "order" as const, icon: Shuffle, title: "调整顺序", hint: "拖动卡片排序", meta: hasOrderOnlyChange ? "顺序已调整" : `${organizedResources.length} 页`, dirty: hasOrderOnlyChange },
+              { id: "existing" as const, icon: FileText, title: "从已有放映选择", hint: "引入另一份放映", meta: "会删除来源" },
+              { id: "upload" as const, icon: Upload, title: "上传新文件", hint: "导入后发布下一版本", meta: "不删除其他放映" },
             ]).map((tab) => {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
@@ -612,9 +625,29 @@ export function ShowUpgradeDialog({
           </nav>
         </div>
 
+        {/* 各页签共用同一套标题、说明和内容内边距 */}
+        {!(view === "detail" && activeTab === "upgrade") && (
+          <div className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold">{panelIntro.title}</h2>
+              <p className="mt-1 text-sm leading-5 text-muted-foreground">{panelIntro.description}</p>
+            </div>
+            <Badge variant="outline" className="mt-0.5 shrink-0 text-xs font-normal">{panelIntro.meta}</Badge>
+          </div>
+        )}
+
         {/* 内容区（flex-1, overflow） */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          {view === "detail" && activeTab === "upgrade" ? (
+          {activeTab === "existing" || activeTab === "upload" ? (
+            <ShowMergeDialog
+              open
+              embedded
+              initialSource={activeTab}
+              target={show}
+              onOpenChange={(nextOpen) => { if (!nextOpen) onOpenChange(false); }}
+              onSuccess={(newShow) => onSuccess?.(newShow)}
+            />
+          ) : view === "detail" && activeTab === "upgrade" ? (
             <DetailContent
               diff={diffData ?? null}
               loading={diffLoading}
@@ -645,7 +678,8 @@ export function ShowUpgradeDialog({
           ) : activeTab === "order" ? (
             <PageOrderGrid
               ariaLabel="调整播放顺序"
-              className="px-5 pb-4 pt-1"
+              hideCount
+              className="px-5 pb-4 pt-4 sm:px-6"
               resources={organizedResources}
               onChange={(ids) => handlePickerChange(ids)}
               disabled={isAnyPending}
@@ -662,7 +696,7 @@ export function ShowUpgradeDialog({
         </div>
 
         {/* 底部操作栏 */}
-        <div className="flex shrink-0 flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        {activeTab !== "existing" && activeTab !== "upload" && <div className="flex shrink-0 flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {page && draftChip}
             <span className="min-w-0">
@@ -691,7 +725,7 @@ export function ShowUpgradeDialog({
               {getSubmitLabel()}
             </Button>
           </div>
-        </div>
+        </div>}
 
         <Dialog open={versionDialogOpen} onOpenChange={(next) => { if (!isAnyPending) setVersionDialogOpen(next); }}>
           <DialogContent className="max-w-lg">
@@ -781,7 +815,7 @@ function UpgradeContent({
   const hasUpgradable = !loading && updates.length > 0;
 
   return (
-    <div className="p-5">
+    <div className="px-5 py-4 sm:px-6">
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground">
           <Loader2 className="h-6 w-6 animate-spin" />
@@ -849,17 +883,7 @@ function ReorganizeContent({
   onResourcesLoaded?: (resources: PickerResource[]) => void;
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3 p-5">
-      <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
-        <div>
-          <h3 className="text-base font-semibold">组织放映页面</h3>
-          <p className="mt-1 text-sm text-muted-foreground">左侧拖动缩略图调整顺序，右侧筛选并添加或移除页面。</p>
-        </div>
-        <div className="rounded-md border bg-muted/30 px-3 py-2 text-right">
-          <div className="text-lg font-semibold leading-none">{organizedResources.length}</div>
-          <div className="mt-1 text-xs text-muted-foreground">当前页面</div>
-        </div>
-      </div>
+    <section className="flex min-h-0 flex-1 flex-col gap-3 px-5 py-4 sm:px-6">
       <div className="min-h-0 flex-1">
         <ResourcePicker
           value={pickerValue}

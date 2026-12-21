@@ -17,8 +17,8 @@ export function ShowIterationPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
-  const initialTab: "upgrade" | "reorganize" | "order" =
-    tabParam === "reorganize" || tabParam === "order" ? tabParam : "upgrade";
+  const initialTab: "upgrade" | "reorganize" | "order" | "existing" | "upload" =
+    tabParam === "reorganize" || tabParam === "order" || tabParam === "existing" || tabParam === "upload" ? tabParam : "upgrade";
   const showId = Number(id);
   const validId = Number.isInteger(showId) && showId > 0;
 

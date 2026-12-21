@@ -21,13 +21,15 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FilterChip, SortFilterChip, type ChipOption } from "@/components/resource/filter-chips";
+import { useMetadataTagOptions } from "@/components/resource/MetadataTagSelect";
 import { api, mergeShow } from "@/lib/api";
+import { DEFAULT_SORT_KEY, type SortKey } from "@/lib/constants";
 import { saveShowMergeImportContext } from "@/lib/show-merge-import";
 import type { Show } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -39,6 +41,9 @@ interface ShowMergeDialogProps {
   onOpenChange: (open: boolean) => void;
   target: Show | null;
   onSuccess?: (show: Show) => void;
+  initialSource?: "existing" | "upload";
+  /** 内嵌到版本迭代页的内容区，不渲染 Dialog。 */
+  embedded?: boolean;
 }
 
 interface ShowShareLinkSummary {
@@ -55,7 +60,7 @@ function firstPreview(show: Show) {
   return first && first.accessible ? first.preview_url : null;
 }
 
-export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowMergeDialogProps) {
+export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initialSource = "existing", embedded = false }: ShowMergeDialogProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState("");
@@ -65,7 +70,15 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
   const [name, setName] = React.useState("");
   const [changeNote, setChangeNote] = React.useState("");
   const [confirmed, setConfirmed] = React.useState(false);
-  const [sourceMode, setSourceMode] = React.useState<"existing" | "upload">("existing");
+  const [status, setStatus] = React.useState("all");
+  const [subject, setSubject] = React.useState("all");
+  const [sort, setSort] = React.useState<SortKey>(DEFAULT_SORT_KEY);
+  const { options: statusTags } = useMetadataTagOptions("status");
+  const statusOptions = React.useMemo<ChipOption[]>(
+    () => [{ value: "all", label: "全部" }, ...statusTags],
+    [statusTags],
+  );
+  const sourceMode = initialSource;
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -74,7 +87,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
 
   React.useEffect(() => {
     setPage(1);
-  }, [debouncedSearch]);
+  }, [debouncedSearch, status, subject, sort]);
 
   React.useEffect(() => {
     if (!open || !target) return;
@@ -85,18 +98,22 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
     setName(target.name);
     setChangeNote("");
     setConfirmed(false);
-    setSourceMode("existing");
-  }, [open, target?.id, target?.name]);
+    setStatus("all");
+    setSubject("all");
+    setSort(DEFAULT_SORT_KEY);
+  }, [open, target?.id, target?.name, initialSource]);
 
   const { data, isLoading } = useQuery({
-    queryKey: ["shows", "merge-candidates", debouncedSearch, page, target?.id],
-    queryFn: () => api<{ items: Show[]; total: number; page: number; page_size: number }>("/api/shows", {
+    queryKey: ["shows", "merge-candidates", debouncedSearch, page, target?.id, status, subject, sort],
+    queryFn: () => api<{ items: Show[]; total: number; page: number; page_size: number; all_subjects?: string[] }>("/api/shows", {
       params: {
         page,
         page_size: PAGE_SIZE,
         search: debouncedSearch || undefined,
         permission: "managed",
-        sort: "updated_desc",
+        status: status === "all" ? undefined : status,
+        subject: subject === "all" ? undefined : subject,
+        sort,
       },
     }),
     enabled: open && !!target,
@@ -111,6 +128,18 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
     [data?.items, target?.id, target?.series_id],
   );
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  const subjectOptions = React.useMemo<ChipOption[]>(
+    () => [{ value: "all", label: "全部" }, ...(data?.all_subjects ?? []).map((item) => ({ value: item, label: item }))],
+    [data?.all_subjects],
+  );
+  const filtersDirty = search.trim() !== "" || status !== "all" || subject !== "all" || sort !== DEFAULT_SORT_KEY;
+  const resetFilters = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setStatus("all");
+    setSubject("all");
+    setSort(DEFAULT_SORT_KEY);
+  };
 
   const { data: shareData } = useQuery({
     queryKey: ["show", selected?.id, "share-links"],
@@ -186,129 +215,124 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
 
   if (!target) return null;
 
-  return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="flex max-h-[min(900px,92vh)] max-w-4xl flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-6 py-4">
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <GitMerge className="h-5 w-5 text-primary" />
-            合并放映素材
-          </DialogTitle>
-          <DialogDescription>
-            选一份已有放映合并过来，或上传新内容替换为当前放映的下一版本。只有合并已有放映才会删除来源；当前放映的名称、权限和标签保持不变。
-          </DialogDescription>
-        </DialogHeader>
+  const mergeTitle = sourceMode === "existing" ? "从已有放映选择" : "上传新文件";
+  const mergeDescription = sourceMode === "existing"
+    ? "选择另一份放映的最新版本，把它作为当前放映的下一版本。只有合并已有放映会删除来源；当前放映的名称、权限和标签保持不变。"
+    : "上传一份新 PPT，经过单页素材导入流程后自动发布为当前放映的下一版本。当前放映、旧版本和其他放映都会保留。";
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
-          <div className="rounded-lg border bg-muted/30 px-3 py-2 text-sm">
-            <span className="text-muted-foreground">目标放映：</span>
-            <span className="font-medium">{target.name}</span>
-            <span className="ml-2 text-xs text-muted-foreground">v{target.version_no} · {target.resources.length} 页</span>
-          </div>
+  const content = (
+    <>
+        {!embedded && (
+          <DialogHeader className="shrink-0 border-b px-6 py-4">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <GitMerge className="h-5 w-5 text-primary" />
+              {mergeTitle}
+            </DialogTitle>
+            <DialogDescription>{mergeDescription}</DialogDescription>
+          </DialogHeader>
+        )}
 
-          <section className="flex min-h-0 flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">1. 选择内容来源</h3>
-            </div>
-            <div role="group" aria-label="合并来源" className="grid gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                aria-pressed={sourceMode === "existing"}
-                onClick={() => setSourceMode("existing")}
-                disabled={mutation.isPending}
-                className={cn(
-                  "rounded-lg border px-3 py-2.5 text-left transition",
-                  sourceMode === "existing" ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50",
-                )}
-              >
-                <span className="block text-sm font-medium">从已有放映选择</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">合并后删除来源放映</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={sourceMode === "upload"}
-                onClick={() => setSourceMode("upload")}
-                disabled={mutation.isPending}
-                className={cn(
-                  "rounded-lg border px-3 py-2.5 text-left transition",
-                  sourceMode === "upload" ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50",
-                )}
-              >
-                <span className="flex items-center gap-1.5 text-sm font-medium"><UploadCloud className="h-3.5 w-3.5" />上传新内容</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">发布目标的新版本，不删除其他放映</span>
-              </button>
-            </div>
-            {sourceMode === "existing" && <>
-              <p className="text-xs text-muted-foreground">仅列出你有管理权限、且不属于当前版本系列的放映</p>
+        {sourceMode === "existing" ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-5 py-2 sm:px-6">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   aria-label="搜索来源放映"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="搜索放映名称或主体"
-                  className="h-9 pl-8"
+                  placeholder="搜索名称或主体"
+                  className="h-8 w-56 pl-8 text-xs"
                 />
               </div>
-            <div className="min-h-[220px] overflow-hidden rounded-lg border">
+              <FilterChip
+                label="状态"
+                options={statusOptions}
+                value={status}
+                onChange={setStatus}
+                baseValue="all"
+                compact
+              />
+              <FilterChip
+                label="主体"
+                options={subjectOptions}
+                value={subject}
+                onChange={setSubject}
+                baseValue="all"
+                compact
+              />
+              <SortFilterChip value={sort} onChange={setSort} baseValue={DEFAULT_SORT_KEY} compact />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={!filtersDirty}
+                onClick={resetFilters}
+              >
+                恢复默认
+              </Button>
+              <span className="ml-auto text-xs text-muted-foreground">
+                共 {data?.total ?? candidates.length} 份来源
+              </span>
+            </div>
+
+            <div className="flex-1 px-5 py-4 sm:px-6">
               {isLoading ? (
-                <div className="flex h-[220px] items-center justify-center gap-2 text-sm text-muted-foreground">
+                <div className="flex h-[260px] items-center justify-center gap-2 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />加载放映素材…
                 </div>
               ) : candidates.length === 0 ? (
-                <div className="flex h-[220px] flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
+                <div className="flex h-[260px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-sm text-muted-foreground">
                   <p>没有可合并的放映素材</p>
-                  <p className="text-xs">换一个搜索词，或确认来源放映有管理权限且不属于当前系列</p>
+                  <p className="text-xs">换一个搜索或筛选条件，或确认来源放映有管理权限且不属于当前系列</p>
                 </div>
               ) : (
-                <ul className="max-h-[300px] divide-y overflow-y-auto">
+                <div role="group" aria-label="来源放映" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {candidates.map((candidate) => {
                     const preview = firstPreview(candidate);
                     const active = selected?.id === candidate.id;
                     return (
-                      <li key={candidate.id}>
-                        <button
-                          type="button"
-                          onClick={() => selectSource(candidate)}
-                          aria-pressed={active}
-                          className={cn(
-                            "flex w-full items-center gap-3 px-3 py-2.5 text-left transition",
-                            active ? "bg-primary/5" : "hover:bg-muted/60",
+                      <button
+                        key={candidate.id}
+                        type="button"
+                        onClick={() => selectSource(candidate)}
+                        aria-pressed={active}
+                        className={cn(
+                          "group overflow-hidden rounded-lg border bg-background text-left transition hover:shadow-sm",
+                          active ? "border-primary/50 ring-2 ring-primary/15" : "hover:border-foreground/20",
+                        )}
+                      >
+                        <div className="relative aspect-video overflow-hidden border-b bg-muted">
+                          {preview ? (
+                            <img src={preview} alt={candidate.name} loading="lazy" className="h-full w-full object-contain" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">无预览</div>
                           )}
-                        >
-                          <div className="h-14 w-24 shrink-0 overflow-hidden rounded border bg-muted">
-                            {preview ? (
-                              <img src={preview} alt={candidate.name} loading="lazy" className="h-full w-full object-contain" />
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">无预览</div>
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{candidate.name}</p>
-                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                              v{candidate.version_no} · {pageCount(candidate)} 页
-                              {candidate.owner?.name || candidate.owner?.username
-                                ? ` · ${candidate.owner.name || candidate.owner.username}`
-                                : ""}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {candidate.is_standard && <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">标准</Badge>}
-                            {active && (
-                              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                                <Check className="h-3.5 w-3.5" strokeWidth={3} />
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      </li>
+                          {candidate.is_standard && <Badge variant="secondary" className="absolute left-2 top-2 h-5 px-1.5 text-[10px]">标准</Badge>}
+                          {active && (
+                            <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+                              <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0 p-3">
+                          <p className="truncate text-sm font-medium">{candidate.name}</p>
+                          <p className="mt-1 truncate text-xs text-muted-foreground">
+                            v{candidate.version_no} · {pageCount(candidate)} 页
+                            {candidate.owner?.name || candidate.owner?.username
+                              ? ` · ${candidate.owner.name || candidate.owner.username}`
+                              : ""}
+                          </p>
+                        </div>
+                      </button>
                     );
                   })}
-                </ul>
+                </div>
               )}
             </div>
+
             {totalPages > 1 && (
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex shrink-0 items-center justify-end gap-2 px-5 pb-3 sm:px-6">
                 <Button
                   type="button"
                   variant="outline"
@@ -330,76 +354,118 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
                 </Button>
               </div>
             )}
-            </>}
-            {sourceMode === "upload" && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/20 dark:text-emerald-100">
-                <p className="font-medium">给《{target.name}》上传新内容并发布 v{target.version_no + 1}</p>
-                <p className="mt-1 text-xs leading-5">
-                  在新页面里上传 PPT 或重新选择单页素材。目标放映的当前版本和旧版本都会保留，也不会删除任何其他放映或来源。
-                </p>
-                <p className="mt-2 text-xs leading-5">
-                  上传的文件会按正常流程完成字体检测、渲染和重复检查；在确认导入时，这批页面会自动组成放映并发布为目标放映的下一个版本。目标原有页面不会从放映中删除；若查重时选择“覆盖已有素材”，会同步更新引用该页面的现有版本，请确认后再选。
-                </p>
-              </div>
-            )}
-          </section>
 
-          {sourceMode === "existing" && selected && (
-            <section className="space-y-3 rounded-lg border border-amber-300 bg-amber-50/70 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <div className="space-y-1">
-                  <p className="font-medium">来源《{selected.name}》将被删除</p>
-                  <p className="text-xs leading-5">
-                    来源的 {selected.version_count ?? 1} 个版本、{pageCount(selected)} 页页面组合
-                    {activeShareCount > 0 ? `、${activeShareCount} 个有效分享链接` : ""}会被删除，且不能恢复。
-                    来源页面的单页素材本身不会被删除。
-                  </p>
-                  <p className="text-xs leading-5">当前放映的旧版本和旧分享链接不受影响。</p>
-                  {selected.is_standard && <p className="text-xs font-medium">来源是标准放映，合并后该标准放映将消失。</p>}
+            {selected && (
+              <section className="mx-5 mb-4 shrink-0 rounded-lg border sm:mx-6">
+                <div className="space-y-2 border-b border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="space-y-1">
+                      <p className="font-medium">来源《{selected.name}》将被删除</p>
+                      <p className="text-xs leading-5">
+                        来源的 {selected.version_count ?? 1} 个版本、{pageCount(selected)} 页页面组合
+                        {activeShareCount > 0 ? `、${activeShareCount} 个有效分享链接` : ""}会被删除，且不能恢复。
+                        来源页面的单页素材本身不会被删除；当前放映的旧版本和旧分享链接不受影响。
+                      </p>
+                      {selected.is_standard && <p className="text-xs font-medium">来源是标准放映，合并后该标准放映将消失。</p>}
+                    </div>
+                  </div>
                 </div>
+                <div className="grid gap-3 p-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="show-merge-name">新版本名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
+                    <Input
+                      id="show-merge-name"
+                      maxLength={200}
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder={target.name}
+                    />
+                    <p className="text-xs text-muted-foreground">留空则继承当前放映名称</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="show-merge-note">变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
+                    <Input
+                      id="show-merge-note"
+                      maxLength={5000}
+                      value={changeNote}
+                      onChange={(event) => setChangeNote(event.target.value)}
+                      placeholder="说明本次合并的来源和影响"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 border-t px-4 py-3 text-xs">
+                  <Checkbox
+                    checked={confirmed}
+                    onCheckedChange={(value) => setConfirmed(value === true)}
+                    disabled={mutation.isPending}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    我确认删除来源放映及其全部版本、分享链接和置顶记录，并理解此操作不能恢复。
+                  </span>
+                </label>
+              </section>
+            )}
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-5 py-6 sm:px-6">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!changeNote.trim()) {
+                    toast.error("请先在右侧填写变更说明");
+                    return;
+                  }
+                  goUpload();
+                }}
+                className="group flex min-h-[360px] w-full max-w-2xl flex-col items-center justify-center rounded-xl border border-dashed bg-muted/20 px-6 py-10 text-center transition hover:border-primary/40 hover:bg-muted/30"
+              >
+                <span className="flex h-14 w-14 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition group-hover:border-primary/30 group-hover:text-primary">
+                  <UploadCloud className="h-6 w-6" />
+                </span>
+                <span className="mt-5 text-base font-semibold text-foreground">上传新的 PPT 文件</span>
+                <span className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
+                  点击进入单页素材导入，选择文件后完成字体检测、渲染和重复检查，确认导入时自动发布为《{target.name}》的下一版本 v{target.version_no + 1}。
+                </span>
+                <span className="mt-5 flex items-center gap-1 text-xs font-medium text-primary">
+                  进入上传页面 <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
+                </span>
+              </button>
+            </div>
+
+            <aside className="flex w-full shrink-0 flex-col gap-4 overflow-y-auto border-t bg-muted/15 px-5 py-4 lg:w-[360px] lg:border-l lg:border-t-0">
+              <div className="rounded-lg border bg-background px-3 py-3 text-xs leading-5 text-muted-foreground">
+                <p className="font-medium text-foreground">将保留当前版本和旧版本</p>
+                <p className="mt-1">不会删除其他放映或来源。若查重时选择“覆盖已有素材”，会同步更新引用该页面的现有版本。</p>
               </div>
-            </section>
-          )}
+              <div className="space-y-1.5">
+                <Label htmlFor="show-merge-name">新版本名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
+                <Input
+                  id="show-merge-name"
+                  maxLength={200}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder={target.name}
+                />
+                <p className="text-xs text-muted-foreground">留空则继承当前放映名称</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="show-merge-note">变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
+                <Input
+                  id="show-merge-note"
+                  maxLength={5000}
+                  value={changeNote}
+                  onChange={(event) => setChangeNote(event.target.value)}
+                  placeholder="说明本次上传替换的内容"
+                />
+              </div>
+            </aside>
+          </div>
+        )}
 
-          <section className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="show-merge-name">新版本名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
-              <Input
-                id="show-merge-name"
-                maxLength={200}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder={target.name}
-              />
-              <p className="text-xs text-muted-foreground">留空则继承当前放映名称</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="show-merge-note">变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
-              <Input
-                id="show-merge-note"
-                maxLength={5000}
-                value={changeNote}
-                onChange={(event) => setChangeNote(event.target.value)}
-                placeholder="说明本次合并的来源和影响"
-              />
-            </div>
-          </section>
-
-          {sourceMode === "existing" && <label className="flex items-start gap-2 rounded-md border bg-background px-3 py-2 text-xs">
-            <Checkbox
-              checked={confirmed}
-              onCheckedChange={(value) => setConfirmed(value === true)}
-              disabled={sourceMode !== "existing" || !selected || mutation.isPending}
-              className="mt-0.5"
-            />
-            <span>
-              我确认删除来源放映及其全部版本、分享链接和置顶记录，并理解此操作不能恢复。
-            </span>
-          </label>}
-        </div>
-
-        <DialogFooter className="shrink-0 border-t px-6 py-3">
+        <footer className="flex shrink-0 flex-col-reverse gap-2 border-t px-6 py-3 sm:flex-row sm:justify-end">
           <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
           {sourceMode === "existing" ? (
             <Button variant="destructive" disabled={!canSubmit} onClick={() => mutation.mutate()}>
@@ -409,10 +475,21 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess }: ShowM
           ) : (
             <Button onClick={goUpload} disabled={!changeNote.trim()}>
               <ArrowRight className="h-4 w-4" />
-              下一步：填写版本信息
+              下一步：上传文件
             </Button>
           )}
-        </DialogFooter>
+        </footer>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="flex min-h-0 flex-1 flex-col">{content}</div>;
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="flex max-h-[min(900px,92vh)] max-w-4xl flex-col gap-0 overflow-hidden p-0">
+        {content}
       </DialogContent>
     </Dialog>
   );

@@ -178,14 +178,23 @@ async function waitForEnabled(locator) {
   assert.equal(await locator.isEnabled(), true, "control should become enabled");
 }
 
-async function openMergeUpload(page, note = "用新 PPT 替换现有内容") {
+async function openMergeDialog(page, source) {
   await page.goto(`${origin}/shows/7`);
-  await page.getByRole("button", { name: "合并放映", exact: true }).click();
-  await page.getByRole("heading", { name: "合并放映素材", exact: true }).waitFor();
-  await page.getByRole("button", { name: /^上传新内容/ }).first().click();
+  await page.getByRole("button", { name: "版本迭代", exact: true }).click();
+  await page.getByRole("heading", { name: "版本迭代", exact: true }).waitFor();
+  await page.getByRole("button", { name: source === "upload" ? /^上传新文件/ : /^从已有放映选择/ }).click();
+  await page.getByRole("heading", { name: source === "upload" ? "上传新文件" : "从已有放映选择", exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0,
+    "replacement must continue inline in the version iteration page");
+  assert.equal(await page.getByRole("group", { name: "合并来源" }).count(), 0,
+    "the dialog must continue with the source already chosen on the iteration page");
+}
+
+async function openMergeUpload(page, note = "用新 PPT 替换现有内容") {
+  await openMergeDialog(page, "upload");
   await page.locator("#show-merge-name").fill("年度汇报 · 秋季");
   await page.locator("#show-merge-note").fill(note);
-  await page.getByRole("button", { name: "下一步：填写版本信息", exact: true }).click();
+  await page.getByRole("button", { name: "下一步：上传文件", exact: true }).click();
   await page.waitForURL(/\/resources\/import\?merge_target=7$/);
   await page.getByRole("heading", { name: "上传新文件", exact: true }).waitFor();
 }
@@ -229,12 +238,12 @@ test("creation is new-only and merge upload goes straight to the single-page imp
   assert.equal(await page.getByText("迭代已有放映", { exact: true }).count(), 0);
 
   await page.goto(`${origin}/shows/7`);
-  await page.getByRole("button", { name: "合并放映", exact: true }).click();
-  await page.getByRole("heading", { name: "合并放映素材", exact: true }).waitFor();
-  await page.getByRole("button", { name: /^上传新内容/ }).first().click();
+  assert.equal(await page.getByRole("button", { name: "合并放映", exact: true }).count(), 0,
+    "merge should be entered from the unified version iteration workspace");
+  await openMergeDialog(page, "upload");
   assert.equal(await page.getByText(/我确认删除来源放映/).count(), 0,
     "uploading new content must not show the destructive merge confirmation");
-  const next = page.getByRole("button", { name: "下一步：填写版本信息", exact: true });
+  const next = page.getByRole("button", { name: "下一步：上传文件", exact: true });
   assert.equal(await next.isDisabled(), true, "a change note is required before leaving the merge dialog");
   await page.locator("#show-merge-name").fill("年度汇报 · 秋季");
   await page.locator("#show-merge-note").fill("用新 PPT 替换现有内容");

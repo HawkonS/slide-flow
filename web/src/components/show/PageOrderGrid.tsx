@@ -32,6 +32,8 @@ export interface OrderGridResource {
 export interface PageOrderGridProps {
   /** 可见标题；迭代页由步骤条承担标题，可省略。 */
   title?: string;
+  /** 迭代页已在上方页签和说明区显示页数，避免重复。 */
+  hideCount?: boolean;
   /** 网格的无障碍名称，默认取 title。 */
   ariaLabel?: string;
   resources: OrderGridResource[];
@@ -47,6 +49,7 @@ export interface PageOrderGridProps {
  *  只负责展示和顺序计算，是否保存由父组件决定。 */
 export function PageOrderGrid({
   title,
+  hideCount = false,
   ariaLabel,
   resources,
   onChange,
@@ -151,7 +154,7 @@ export function PageOrderGrid({
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {title
             ? <h2 className="min-w-0 truncate text-base font-semibold">{title}</h2>
-            : <span className="shrink-0 text-sm font-medium">共 {resources.length} 页</span>}
+            : !hideCount && <span className="shrink-0 text-sm font-medium">共 {resources.length} 页</span>}
           <Tooltip>
             <TooltipTrigger asChild>
               <button type="button" className="inline-flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="查看排序规则">
