@@ -244,7 +244,7 @@ export function ResourcePicker({
   // ── 单项切换 ──
   const toggle = (id: number) => {
     if (valueSet.has(id)) {
-      onChange([]);
+      onChange(singleSelect ? [] : value.filter((selectedId) => selectedId !== id));
     } else {
       onChange(singleSelect ? [id] : [...value, id]);
     }
@@ -456,7 +456,7 @@ export function ResourcePicker({
   const gridColsClass =
     density === "compact"
       ? "grid-cols-3 sm:grid-cols-4 lg:grid-cols-6"
-      : "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]";
+      : "grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))]";
 
   return (
     <div className={cn("flex min-h-0 flex-col bg-background", !hideFrame && "rounded-md border", className)}>
@@ -610,7 +610,12 @@ export function ResourcePicker({
       </div>
 
       {/* 主体：左网格 + 可选右侧栏 */}
-      <div className={cn("flex min-h-0 flex-1 overflow-hidden", selectedSidebarPosition === "left" ? "flex-col sm:flex-row" : "flex-row")}>
+      <div className={cn(
+        "flex min-h-0 flex-1 overflow-hidden",
+        selectedSidebarPosition === "left" || (selectedSidebarPosition === "right" && selectedSidebarWidth === "wide")
+          ? "flex-col sm:flex-row"
+          : "flex-row",
+      )}>
         {/* 左：网格区 */}
         <div className={cn("min-h-0 flex-1 overflow-auto px-5 py-4 sm:px-6", selectedSidebarPosition === "left" ? "order-1 sm:order-2" : "order-1")}>
           {isLoading && !data ? (
@@ -761,7 +766,7 @@ export function ResourcePicker({
                 ? "order-2 max-h-40 w-full border-t sm:order-1 sm:max-h-none sm:w-[360px] sm:border-r"
                 : "order-2 max-h-40 w-full border-t sm:order-1 sm:max-h-none sm:w-56 sm:border-r"
               : selectedSidebarWidth === "wide"
-                ? "order-2 w-[360px] max-w-[45%] border-l"
+                ? "order-2 max-h-40 w-full border-t sm:max-h-none sm:w-[360px] sm:border-l sm:border-t-0"
                 : "order-2 w-56 border-l",
           )}>
             <div className="flex items-center justify-between border-b px-3 py-2 text-xs">

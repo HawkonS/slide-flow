@@ -141,6 +141,7 @@ export function ShowUpgradeDialog({
   // ── 表单字段（主视图） ──
   const [changeNote, setChangeNote] = React.useState("");
   const [name, setName] = React.useState("");
+  const [sourceDraft, setSourceDraft] = React.useState<{ name: string; changeNote: string } | null>(null);
 
   // ── 重新组织状态 ──
   const [organizedResources, setOrganizedResources] = React.useState<OrganizedResource[]>([]);
@@ -157,6 +158,7 @@ export function ShowUpgradeDialog({
     if (open && show) {
       setView("list");
       setDetailResourceId(null);
+      setSourceDraft(null);
 
       const accessible = show.resources
         .map((r) => ({ id: r.id, name: r.name, preview_url: r.accessible ? r.preview_url : null }));
@@ -195,6 +197,13 @@ export function ShowUpgradeDialog({
       }
     }
   }, [open, show, initialTab]);
+  const isLatestVersion = !show || show.version_no === show.latest_version_no;
+
+  React.useEffect(() => {
+    if (!isLatestVersion && (activeTab === "existing" || activeTab === "upload")) {
+      setActiveTab("upgrade");
+    }
+  }, [activeTab, isLatestVersion]);
 
   // 切换 Tab 时，如果在详情视图自动返回列表
   const handleTabChange = (tab: TabMode) => {
@@ -591,15 +600,21 @@ export function ShowUpgradeDialog({
             ]).map((tab) => {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
+              const unavailable = !isLatestVersion && (tab.id === "existing" || tab.id === "upload");
+              const destructive = tab.id === "existing";
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  disabled={unavailable}
+                  title={unavailable ? "请先切换到该放映的最新版本，再替换内容" : undefined}
                   onClick={() => handleTabChange(tab.id)}
                   aria-current={selected ? "true" : undefined}
                   className={cn(
                     "flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition sm:gap-3 sm:px-3.5 sm:py-2.5",
-                    selected
+                    unavailable
+                      ? "cursor-not-allowed border-transparent bg-muted/30 text-muted-foreground opacity-55"
+                      : selected
                       ? "border-primary/40 bg-background shadow-sm"
                       : "border-transparent bg-muted/50 text-muted-foreground hover:border-border hover:bg-background",
                   )}
@@ -609,7 +624,13 @@ export function ShowUpgradeDialog({
                     <span className="block truncate text-xs font-medium text-foreground sm:text-sm">{tab.title}</span>
                     <span className="mt-0.5 hidden truncate text-[11px] leading-4 sm:block">{tab.hint}</span>
                   </span>
-                  <span className={cn("hidden shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium sm:inline-block", tab.dirty ? "bg-amber-100 text-amber-700" : "bg-muted text-muted-foreground")}>{tab.meta}</span>
+                  <span className={cn(
+                    "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                    destructive
+                      ? "inline-block bg-destructive/10 text-destructive"
+                      : "hidden bg-muted text-muted-foreground sm:inline-block",
+                    tab.dirty && "bg-amber-100 text-amber-700",
+                  )}>{tab.meta}</span>
                 </button>
               );
             })}
@@ -617,15 +638,23 @@ export function ShowUpgradeDialog({
         </div>
 
         {/* 内容区（flex-1, overflow） */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          activeTab === "existing" || activeTab === "upload" ? "overflow-hidden" : "overflow-y-auto",
+        )}>
           {activeTab === "existing" || activeTab === "upload" ? (
             <ShowMergeDialog
               open
               embedded
               initialSource={activeTab}
+              initialDraft={sourceDraft}
+              onDraftChange={setSourceDraft}
               target={show}
-              onOpenChange={(nextOpen) => { if (!nextOpen) onOpenChange(false); }}
-              onSuccess={(newShow) => onSuccess?.(newShow)}
+              onOpenChange={(nextOpen) => { if (!nextOpen) setActiveTab("upgrade"); }}
+              onSuccess={(newShow) => {
+                clearDraft(show.id);
+                onSuccess?.(newShow);
+              }}
             />
           ) : view === "detail" && activeTab === "upgrade" ? (
             <DetailContent
@@ -689,7 +718,7 @@ export function ShowUpgradeDialog({
                     : activeTab === "order" ? <><span className="hidden sm:inline">拖动卡片或</span>按页码移动调整顺序</> : "尚未产生资源变更"}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isAnyPending}>
               取消
             </Button>
@@ -723,6 +752,7 @@ export function ShowUpgradeDialog({
                 <Label htmlFor={`${formId}-dialog-change-note`}>变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
                 <Input
                   id={`${formId}-dialog-change-note`}
+                  maxLength={5000}
                   placeholder="说明本次新增、删除或升级的内容"
                   value={changeNote}
                   onChange={(event) => setChangeNote(event.target.value)}
@@ -735,6 +765,7 @@ export function ShowUpgradeDialog({
                 <Label htmlFor={`${formId}-dialog-name`} className="flex items-center gap-1">名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
                 <Input
                   id={`${formId}-dialog-name`}
+                  maxLength={200}
                   placeholder={show.name}
                   value={name}
                   onChange={(event) => setName(event.target.value)}

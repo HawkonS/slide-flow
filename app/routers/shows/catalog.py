@@ -79,6 +79,8 @@ def list_shows(
     permission: str = Query("all"),
     sort: str = Query("updated_desc"),
     standard_only: bool = Query(False),
+    exclude_id: int | None = Query(None, ge=1),
+    exclude_series_id: str | None = Query(None, max_length=200),
     user: sqlite3.Row = Depends(require_user),
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, Any]:
@@ -171,6 +173,12 @@ def list_shows(
             " OR LOWER(COALESCE(subject, '')) LIKE :fl_q)"
         )
         params["fl_q"] = f"%{q.lower()}%"
+    if exclude_id is not None:
+        where_parts.append("id != :exclude_id")
+        params["exclude_id"] = exclude_id
+    if exclude_series_id:
+        where_parts.append("COALESCE(series_id, '') != :exclude_series_id")
+        params["exclude_series_id"] = exclude_series_id
     tag_list = _parse_csv(tags)
     if tag_list:
         mode = (tags_mode or "any").lower()

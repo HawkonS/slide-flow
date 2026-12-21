@@ -93,7 +93,11 @@ async function fixture(t, options = {}) {
     if (pathname === "/api/resources/ids" || pathname === "/api/resources/pick-ids") return json({ ids: [1, 2, 5] });
     if (pathname === "/api/resources/5") return json({ resource: resource5 });
     if (pathname === "/api/shows" && request.method() === "GET") {
-      const items = options.existingSource ? [target, options.existingSource] : [target];
+      const excludeId = Number(url.searchParams.get("exclude_id") || 0);
+      const excludeSeries = url.searchParams.get("exclude_series_id") || "";
+      const items = (options.existingSource ? [target, options.existingSource] : [target]).filter((show) => (
+        show.id !== excludeId && (!excludeSeries || show.series_id !== excludeSeries)
+      ));
       return json({ items, total: items.length, page: 1, page_size: 12, all_tags: [], all_subjects: ["产品"] });
     }
     if (pathname === "/api/shows" && request.method() === "POST") {
@@ -103,7 +107,12 @@ async function fixture(t, options = {}) {
     if (pathname === "/api/shows/7" && url.searchParams.get("version") === "latest" && options.latestAfterConflict) {
       return json({ show: options.latestAfterConflict });
     }
-    if (pathname === "/api/shows/7" || pathname === "/api/shows/19") return json({ show: pathname.endsWith("/19") ? published : target });
+    if (pathname === "/api/shows/7" || pathname === "/api/shows/19") {
+      return json({
+        show: pathname.endsWith("/19") ? published
+          : options.oldVersionForIteration ? { ...target, version_no: 1, latest_version_no: 2 } : target,
+      });
+    }
     if (pathname === "/api/shows/22") return json({ show: options.latestAfterConflict });
     if (pathname === "/api/shows/7/versions") return json({ versions: [{ id: 7, version_no: 2, name: target.name, change_note: "", resource_count: 2, created_at: stamp, owner: user }], current_version_no: 2 });
     if (pathname === "/api/shows/7/check-updates" || pathname === "/api/shows/19/check-updates") return json({ updates: [] });
@@ -274,6 +283,7 @@ test("existing-show picker keeps only the filter row and card grid, then confirm
   await filterInput.waitFor();
   await page.getByText("状态", { exact: true }).waitFor();
   await page.getByText("主体", { exact: true }).waitFor();
+  await page.getByText("共 1 份来源", { exact: true }).waitFor();
   await page.getByRole("button", { name: /^排序/ }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal(await page.getByText("已选来源", { exact: true }).count(), 0,
@@ -283,6 +293,29 @@ test("existing-show picker keeps only the filter row and card grid, then confirm
   await dialog.getByRole("heading", { name: "确认引入《来源放映》", exact: true }).waitFor();
   await dialog.getByLabel("变更说明", { exact: false }).waitFor();
   assert.equal(await dialog.getByRole("button", { name: "确认合并并删除来源放映", exact: true }).isDisabled(), true);
+});
+
+test("merge and upload fields survive tab switches and cancel returns to iteration instead of leaving it", async (t) => {
+  const { page } = await fixture(t);
+  await page.goto(`${origin}/shows/7/iterate`);
+  await page.getByRole("heading", { name: "版本迭代", exact: true }).waitFor();
+  await page.getByRole("button", { name: /^上传新文件/ }).click();
+  await page.locator("#show-merge-note").fill("保留这段版本说明");
+  await page.getByRole("button", { name: /^组织页面/ }).click();
+  await page.getByRole("button", { name: /^上传新文件/ }).click();
+  assert.equal(await page.locator("#show-merge-note").inputValue(), "保留这段版本说明");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  assert.match(page.url(), /\/shows\/7\/iterate$/);
+  assert.equal(await page.getByRole("button", { name: /^资源升级/ }).getAttribute("aria-current"), "true");
+});
+
+test("replacement tabs are disabled when iterating an older version", async (t) => {
+  const { page } = await fixture(t, { oldVersionForIteration: true });
+  await page.goto(`${origin}/shows/7/iterate`);
+  await page.getByRole("heading", { name: "版本迭代", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^从已有放映选择/ }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: /^上传新文件/ }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: /^资源升级/ }).isEnabled(), true);
 });
 
 test("merge upload pre-fills material metadata from the target show and keeps it after choosing a file", async (t) => {

@@ -45,6 +45,8 @@ interface ShowMergeDialogProps {
   initialSource?: "existing" | "upload";
   /** 内嵌到版本迭代页的内容区，不渲染 Dialog。 */
   embedded?: boolean;
+  initialDraft?: { name?: string; changeNote?: string } | null;
+  onDraftChange?: (draft: { name: string; changeNote: string }) => void;
 }
 
 interface ShowShareLinkSummary {
@@ -61,15 +63,22 @@ function firstPreview(show: Show) {
   return first && first.accessible ? first.preview_url : null;
 }
 
-export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initialSource = "existing", embedded = false }: ShowMergeDialogProps) {
+export function ShowMergeDialog({
+  open, onOpenChange, target, onSuccess, initialSource = "existing", embedded = false,
+  initialDraft, onDraftChange,
+}: ShowMergeDialogProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [selected, setSelected] = React.useState<Show | null>(null);
-  const [name, setName] = React.useState("");
-  const [changeNote, setChangeNote] = React.useState("");
+  const initialDraftRef = React.useRef(initialDraft);
+  const onDraftChangeRef = React.useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  const draftReadyRef = React.useRef(false);
+  const [name, setName] = React.useState(() => initialDraft?.name ?? target?.name ?? "");
+  const [changeNote, setChangeNote] = React.useState(() => initialDraft?.changeNote ?? "");
   const [confirmed, setConfirmed] = React.useState(false);
   const [status, setStatus] = React.useState("all");
   const [subject, setSubject] = React.useState("all");
@@ -96,13 +105,22 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
     setDebouncedSearch("");
     setPage(1);
     setSelected(null);
-    setName(target.name);
-    setChangeNote("");
+    setName(initialDraftRef.current?.name ?? target.name);
+    setChangeNote(initialDraftRef.current?.changeNote ?? "");
     setConfirmed(false);
     setStatus("all");
     setSubject("all");
     setSort(DEFAULT_SORT_KEY);
-  }, [open, target?.id, target?.name, initialSource]);
+  }, [open, target?.id, target?.name]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    if (!draftReadyRef.current) {
+      draftReadyRef.current = true;
+      return;
+    }
+    onDraftChangeRef.current?.({ name, changeNote });
+  }, [name, changeNote, open]);
 
   const { data, isLoading } = useQuery({
     queryKey: ["shows", "merge-candidates", debouncedSearch, page, target?.id, status, subject, sort],
@@ -112,6 +130,8 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
         page_size: PAGE_SIZE,
         search: debouncedSearch || undefined,
         permission: "managed",
+        exclude_id: target?.id,
+        exclude_series_id: target?.series_id || undefined,
         status: status === "all" ? undefined : status,
         subject: subject === "all" ? undefined : subject,
         sort,
@@ -122,11 +142,8 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
   });
 
   const candidates = React.useMemo(
-    () => (data?.items ?? []).filter(
-      (show) => show.id !== target?.id
-        && (!target?.series_id || show.series_id !== target.series_id),
-    ),
-    [data?.items, target?.id, target?.series_id],
+    () => (data?.items ?? []).filter((show) => show.id !== target?.id),
+    [data?.items, target?.id],
   );
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const subjectOptions = React.useMemo<ChipOption[]>(
@@ -167,6 +184,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
       queryClient.invalidateQueries({ queryKey: ["shows"] });
       queryClient.invalidateQueries({ queryKey: ["show-detail"] });
       queryClient.invalidateQueries({ queryKey: ["home", "pins"] });
+      queryClient.invalidateQueries({ queryKey: ["home", "stats"] });
       if (selected) queryClient.invalidateQueries({ queryKey: ["show", selected.id, "share-links"] });
       const merged = result.merge;
       const shareHint = merged.source_active_share_count > 0
@@ -290,7 +308,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
                   <p className="text-xs">换一个搜索或筛选条件，或确认来源放映有管理权限且不属于当前系列</p>
                 </div>
               ) : (
-                <div role="group" aria-label="来源放映" className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+                <div role="group" aria-label="来源放映" className="grid grid-cols-[repeat(auto-fill,minmax(min(260px,100%),1fr))] gap-3">
                   {candidates.map((candidate) => {
                     const preview = firstPreview(candidate);
                     const active = selected?.id === candidate.id;

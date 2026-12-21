@@ -691,6 +691,14 @@ test('organize tab thumbnails can be dragged to reorder', async t => {
     })),
   };
   const { page } = await fixture(t, { width: 1280, shows: [iterationShow] });
+  await page.route('**/api/resources/pick', async route => {
+    return route.fulfill({
+      json: {
+        items: iterationShow.resources.map((entry) => ({ ...entry, tags: "", subject: "产品" })),
+        total: 3, page: 1, page_size: 30, all_tags: [], all_subjects: ["产品"],
+      },
+    });
+  });
   await page.goto(origin + '/shows/36/iterate?tab=reorganize');
   await page.getByRole('heading', { name: '版本迭代', exact: true }).waitFor();
   await page.getByText(/已选 3/).waitFor();
