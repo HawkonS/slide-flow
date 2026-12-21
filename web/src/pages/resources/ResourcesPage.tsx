@@ -3,7 +3,7 @@ import { useSceneFilters } from "@/lib/tag-defaults";
 import { useOpenDetail, useRestoreListScroll } from "@/lib/detail-navigation";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Copy, Download, ListChecks, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, ListChecks, Loader2, Pencil, Plus, Sparkles, Trash2, Type, Upload, Wrench, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -427,16 +427,30 @@ export function ResourcesPage() {
         actions={
           user ? (
             <>
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="查重"
-                onClick={() => navigate("/resources/duplicates")}
-                className="h-8 gap-1.5 px-2.5 text-sm sm:px-3"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span className="hidden min-[360px]:inline">查重</span>
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label="治理"
+                    className="h-8 gap-1.5 px-2.5 text-sm sm:px-3"
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    <span className="hidden min-[360px]:inline">治理</span>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem onSelect={() => navigate("/resources/duplicates")}>
+                    <Copy className="mr-2 h-4 w-4" />
+                    内容查重
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => navigate("/resources/titles")}>
+                    <Type className="mr-2 h-4 w-4" />
+                    名称提取
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 size="sm"
                 aria-label="导入素材"
