@@ -7994,6 +7994,56 @@
         }
       }
     },
+    "/api/resources/{resource_id}/title-sync/{session_id}/commit-title": {
+      "post": {
+        "summary": "Commit Resource Title Correction",
+        "operationId": "commit_resource_title_correction_api_resources__resource_id__title_sync__session_id__commit_title_post",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Resource Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Commit Resource Title Correction Api Resources  Resource Id  Title Sync  Session Id  Commit Title Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/resource-governance/title-runs/latest": {
       "get": {
         "summary": "Get Latest Title Governance Run",
@@ -14609,6 +14659,18 @@
             "type": "boolean",
             "title": "Rebuild From Template",
             "default": false
+          },
+          "current_title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Title"
           }
         },
         "additionalProperties": false,

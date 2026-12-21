@@ -1380,6 +1380,14 @@
     ]
   },
   {
+    "path": "/api/resources/{resource_id}/title-sync/{session_id}/commit-title",
+    "name": "commit_resource_title_correction",
+    "kind": "http",
+    "methods": [
+      "POST"
+    ]
+  },
+  {
     "path": "/api/resource-governance/title-runs/latest",
     "name": "get_latest_title_governance_run",
     "kind": "http",

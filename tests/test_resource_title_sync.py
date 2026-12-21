@@ -200,10 +200,11 @@ class ResourceTitleSyncTests(unittest.TestCase):
 
     def make_ready_session(
         self, resource_id: int, name: str, *, rebuild_from_template: bool = False, template_id: int | None = None,
+        current_title: str | None = None,
     ) -> tuple[str, dict]:
         result = create_title_sync_preview(
             self.db, resource_id, name, self.owner,
-            template_id=template_id, rebuild_from_template=rebuild_from_template,
+            template_id=template_id, rebuild_from_template=rebuild_from_template, current_title=current_title,
         )
         self.assertTrue(result["supported"], result)
         session_id = result["session_id"]
@@ -306,6 +307,68 @@ class ResourceTitleSyncTests(unittest.TestCase):
             Path(self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()["ppt_path"]).read_bytes(),
             before,
         )
+        self.assertTrue(session["template_title_replacement"])
+        self.assertFalse(session["manual_title_removal"])
+        ready_session_id, _ = self.make_ready_session(
+            resource_id, "单标题模板替换", template_id=template_id,
+        )
+        committed = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{ready_session_id}/commit-title",
+        )
+        self.assertEqual(committed.status_code, 200, committed.text)
+        self.assertEqual(committed.json()["version_no"], 2)
+        rewritten = Presentation(settings.abs_path(
+            self.db.execute(
+                "SELECT ppt_path FROM resource_versions WHERE resource_id = ? AND version_no = 2",
+                (resource_id,),
+            ).fetchone()["ppt_path"]
+        )).slides[0]
+        self.assertEqual(rewritten.shapes.title.text, "单标题模板替换")
+
+    def test_template_fallback_keeps_generic_title_sync_commit_for_metadata_edits(self):
+        resource_id = self.insert_resource(title="左上角标题", placeholder=False)
+        template_id = self.insert_template()
+        session_id, _ = self.make_ready_session(resource_id, "模板后的标题", template_id=template_id)
+        response = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+            json=self.metadata("模板后的标题"),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["version_no"], 2)
+        current = self.db.execute(
+            "SELECT name, subject, status, current_version FROM resources WHERE id = ?", (resource_id,),
+        ).fetchone()
+        self.assertEqual(
+            (current["name"], current["subject"], current["status"], current["current_version"]),
+            ("模板后的标题", "产品", "正式", 2),
+        )
+        latest = settings.abs_path(
+            self.db.execute(
+                "SELECT ppt_path FROM resource_versions WHERE resource_id = ? AND version_no = 2", (resource_id,),
+            ).fetchone()["ppt_path"]
+        )
+        self.assertEqual(extract_pptx_titles(latest), ["模板后的标题"])
+
+    def test_single_title_template_correction_replaces_real_title_placeholder(self):
+        resource_id = self.insert_resource(title="识别错的旧标题", placeholder=True)
+        template_id = self.insert_template()
+        result = create_title_sync_preview(
+            self.db, resource_id, "用户给的正确标题", self.owner, template_id=template_id,
+        )
+        self.assertTrue(result["supported"], result)
+        self.assertEqual(result["removed_title"], "识别错的旧标题")
+        rewritten = Presentation(_resource_import_root() / result["session_id"] / "title_sync_source.pptx").slides[0]
+        self.assertEqual(rewritten.shapes.title.text, "用户给的正确标题")
+        self.assertFalse(any(
+            getattr(shape, "has_text_frame", False) and shape.text == "识别错的旧标题"
+            for shape in rewritten.shapes
+        ))
+        self.assertEqual(rewritten.shapes.title.text_frame.paragraphs[0].runs[0].font.size.pt, 40)
+        session = json.loads(
+            (_resource_import_root() / result["session_id"] / "session.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(session["template_title_replacement"])
+        self.assertFalse(session["manual_title_removal"])
 
     def test_template_fallback_rejects_template_without_title_or_visibility(self):
         resource_id = self.insert_resource(title="左上角标题", placeholder=False)
@@ -323,6 +386,208 @@ class ResourceTitleSyncTests(unittest.TestCase):
             create_title_sync_preview(self.db, resource_id, "新标题", self.owner, template_id=usable)
         self.assertEqual(forbidden.exception.status_code, 403)
         self.assertEqual({path.name for path in imports.iterdir() if path.is_dir()}, before)
+
+    def test_explicit_old_title_correction_removes_only_matching_text_and_inserts_template_title(self):
+        resource_id = self.insert_resource(title="错误的页面标题", placeholder=False)
+        source_path = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0]
+        )
+        presentation = Presentation(source_path)
+        presentation.slides[0].shapes.add_textbox(400000, 1700000, 6000000, 800000).text_frame.text = "不能删除的正文"
+        presentation.save(source_path)
+        template_id = self.insert_template()
+        result = create_title_sync_preview(
+            self.db, resource_id, "真正的标题", self.owner,
+            template_id=template_id, current_title="错误的页面标题",
+        )
+        self.assertTrue(result["supported"], result)
+        session_id = result["session_id"]
+        generated = Presentation(_resource_import_root() / session_id / "title_sync_source.pptx").slides[0]
+        self.assertEqual(generated.shapes.title.text, "真正的标题")
+        texts = [shape.text for shape in generated.shapes if getattr(shape, "has_text_frame", False)]
+        self.assertNotIn("错误的页面标题", texts)
+        self.assertIn("不能删除的正文", texts)
+        self.assertEqual(result["removed_title"], "错误的页面标题")
+
+    def test_explicit_old_title_correction_rejects_unmatched_text_without_leaving_sessions(self):
+        resource_id = self.insert_resource(title="页面上的错误标题", placeholder=False)
+        template_id = self.insert_template()
+        imports = _resource_import_root()
+        before = {path.name for path in imports.iterdir() if path.is_dir()}
+        result = create_title_sync_preview(
+            self.db, resource_id, "真正的标题", self.owner,
+            template_id=template_id, current_title="不存在的标题",
+        )
+        self.assertFalse(result["supported"])
+        self.assertEqual(result["reason"], "current_title_not_found")
+        self.assertEqual({path.name for path in imports.iterdir() if path.is_dir()}, before)
+
+    def test_explicit_old_title_correction_can_replace_a_real_title_placeholder_and_commit(self):
+        resource_id = self.insert_resource(title="旧的标准标题", placeholder=True)
+        template_id = self.insert_template()
+        old_ppt = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0]
+        )
+        old_bytes = old_ppt.read_bytes()
+        session_id, _ = self.make_ready_session(
+            resource_id, "纠正后的标准标题", template_id=template_id, current_title="旧的标准标题",
+        )
+        generated = Presentation(_resource_import_root() / session_id / "title_sync_source.pptx").slides[0]
+        self.assertEqual(generated.shapes.title.text, "纠正后的标准标题")
+        self.assertEqual(generated.shapes.title.text_frame.paragraphs[0].runs[0].font.size.pt, 40)
+        old_version = self.db.execute(
+            "SELECT id, ppt_path FROM resource_versions WHERE resource_id = ? AND version_no = 1",
+            (resource_id,),
+        ).fetchone()
+        run_id = self.db.execute(
+            """INSERT INTO resource_title_governance_runs
+               (owner_id, status, total, completed, created_at, updated_at)
+               VALUES (?, 'ready', 1, 1, ?, ?)""",
+            (int(self.owner["id"]), now_iso(), now_iso()),
+        ).lastrowid
+        self.db.execute(
+            """INSERT INTO resource_title_governance_items
+               (run_id, resource_id, current_name, extracted_title, status, flags_json,
+                current_version_no, source_version_id, ppt_ref, decision)
+               VALUES (?, ?, ?, ?, 'would_rename', '[]', 1, ?, ?, 'pending')""",
+            (run_id, resource_id, "旧的标准标题", "纠正后的标准标题", int(old_version["id"]), old_version["ppt_path"]),
+        )
+        self.db.commit()
+        generic = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit",
+            json=self.metadata("不应使用通用提交"),
+        )
+        self.assertEqual(generic.status_code, 400, generic.text)
+        response = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit-title",
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["version_no"], 2)
+        current = self.db.execute(
+            "SELECT name, current_version FROM resources WHERE id = ?", (resource_id,),
+        ).fetchone()
+        self.assertEqual((current["name"], current["current_version"]), ("纠正后的标准标题", 2))
+        latest = settings.abs_path(
+            self.db.execute(
+                "SELECT ppt_path FROM resource_versions WHERE resource_id = ? AND version_no = 2", (resource_id,),
+            ).fetchone()["ppt_path"]
+        )
+        self.assertIsNotNone(latest)
+        self.assertEqual(extract_pptx_titles(latest), ["纠正后的标准标题"])
+        self.assertEqual(old_ppt.read_bytes(), old_bytes)
+        latest_row = self.db.execute(
+            "SELECT id, common_remark_html FROM resource_versions WHERE resource_id = ? AND version_no = 2",
+            (resource_id,),
+        ).fetchone()
+        self.assertEqual(latest_row["common_remark_html"], "<p>keep</p>")
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM personal_remarks WHERE resource_id = ? AND version_id = ?",
+                (resource_id, int(latest_row["id"])),
+            ).fetchone()[0],
+            1,
+        )
+        governance_item = self.db.execute(
+            "SELECT * FROM resource_title_governance_items WHERE run_id = ? AND resource_id = ?",
+            (run_id, resource_id),
+        ).fetchone()
+        self.assertEqual(governance_item["status"], "same")
+        self.assertEqual(governance_item["decision"], "confirmed")
+        self.assertEqual(governance_item["current_name"], "纠正后的标准标题")
+        self.assertEqual(governance_item["confirmed_name"], "纠正后的标准标题")
+        self.assertEqual(governance_item["applied_name"], "纠正后的标准标题")
+        self.assertIsNotNone(governance_item["applied_at"])
+        self.assertEqual(governance_item["current_version_no"], 2)
+        self.assertEqual(governance_item["source_version_id"], int(latest_row["id"]))
+
+        # A run written before this reconciliation existed must also settle on
+        # the next read, without forcing a destructive re-extraction.
+        from app.services.resource_title_governance import reconcile_latest_title_governance_title_versions
+
+        self.db.execute(
+            """UPDATE resource_title_governance_items
+               SET current_name = '旧的标准标题', extracted_title = '旧标题', status = 'would_rename',
+                   current_version_no = 1, source_version_id = ?, ppt_ref = ?,
+                   decision = 'pending', confirmed_name = NULL, decided_at = NULL,
+                   applied_name = NULL, applied_at = NULL
+               WHERE run_id = ? AND resource_id = ?""",
+            (int(old_version["id"]), old_version["ppt_path"], run_id, resource_id),
+        )
+        self.db.commit()
+        self.assertTrue(reconcile_latest_title_governance_title_versions(self.db, int(self.owner["id"])))
+        self.db.commit()
+        healed = self.db.execute(
+            "SELECT * FROM resource_title_governance_items WHERE run_id = ? AND resource_id = ?",
+            (run_id, resource_id),
+        ).fetchone()
+        self.assertEqual((healed["status"], healed["applied_name"]), ("same", "纠正后的标准标题"))
+
+    def test_explicit_old_title_correction_rejects_duplicate_matching_shapes_atomically(self):
+        resource_id = self.insert_resource(title="重复的标题", placeholder=False)
+        source_path = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0]
+        )
+        presentation = Presentation(source_path)
+        presentation.slides[0].shapes.add_textbox(400000, 1500000, 6000000, 800000).text_frame.text = "重复的标题"
+        presentation.save(source_path)
+        imports = _resource_import_root()
+        before = {path.name for path in imports.iterdir() if path.is_dir()}
+        result = create_title_sync_preview(
+            self.db, resource_id, "新标题", self.owner,
+            template_id=self.insert_template(), current_title="重复的标题",
+        )
+        self.assertFalse(result["supported"])
+        self.assertEqual(result["reason"], "current_title_ambiguous")
+        self.assertEqual({path.name for path in imports.iterdir() if path.is_dir()}, before)
+
+    def test_explicit_old_title_correction_matches_first_paragraph_and_empty_title_placeholder(self):
+        resource_id = self.insert_resource(title="第一段标题", placeholder=False)
+        source_path = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (resource_id,)).fetchone()[0]
+        )
+        presentation = Presentation(source_path)
+        presentation.slides[0].shapes[0].text_frame.add_paragraph().text = "第二段说明"
+        presentation.save(source_path)
+        template_id = self.insert_template()
+        result = create_title_sync_preview(
+            self.db, resource_id, "纠正后的标题", self.owner,
+            template_id=template_id, current_title="第一段标题",
+        )
+        self.assertTrue(result["supported"], result)
+        generated = Presentation(_resource_import_root() / result["session_id"] / "title_sync_source.pptx").slides[0]
+        self.assertIn("第二段说明", [shape.text for shape in generated.shapes if getattr(shape, "has_text_frame", False)])
+
+        blank_placeholder = self.insert_resource(title="临时标题", placeholder=True)
+        path = Path(
+            self.db.execute("SELECT ppt_path FROM resource_versions WHERE resource_id = ?", (blank_placeholder,)).fetchone()[0]
+        )
+        presentation = Presentation(path)
+        presentation.slides[0].shapes.title.text = ""
+        presentation.slides[0].shapes.add_textbox(400000, 1600000, 6000000, 800000).text_frame.text = "独立错误标题"
+        presentation.save(path)
+        repaired = create_title_sync_preview(
+            self.db, blank_placeholder, "正确标题", self.owner,
+            template_id=template_id, current_title="独立错误标题",
+        )
+        self.assertTrue(repaired["supported"], repaired)
+        rewritten = Presentation(_resource_import_root() / repaired["session_id"] / "title_sync_source.pptx").slides[0]
+        self.assertEqual(rewritten.shapes.title.text, "正确标题")
+
+    def test_stale_title_correction_preview_cannot_overwrite_a_newer_name(self):
+        resource_id = self.insert_resource(title="旧页面标题", placeholder=False)
+        session_id, _ = self.make_ready_session(
+            resource_id, "纠正标题", template_id=self.insert_template(), current_title="旧页面标题",
+        )
+        self.db.execute("UPDATE resources SET name = ? WHERE id = ?", ("刚修改的新名称", resource_id))
+        self.db.commit()
+        response = self.client.post(
+            f"/api/resources/{resource_id}/title-sync/{session_id}/commit-title",
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        current = self.db.execute(
+            "SELECT name, current_version FROM resources WHERE id = ?", (resource_id,),
+        ).fetchone()
+        self.assertEqual((current["name"], current["current_version"]), ("刚修改的新名称", 1))
 
     def test_rebuild_preview_uses_template_page_and_replaces_old_content_as_new_version(self):
         resource_id = self.insert_resource(title="旧页面正文标题", placeholder=False)

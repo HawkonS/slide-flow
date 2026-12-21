@@ -105,6 +105,7 @@ def _reset_resource_import_commit_progress(session: dict[str, Any]) -> None:
 def _ensure_title_sync_base(
     latest: sqlite3.Row,
     session: dict[str, Any],
+    resource: sqlite3.Row | None = None,
 ) -> None:
     """Reject a title preview whose base version was replaced or overwritten in place."""
     if (
@@ -121,6 +122,12 @@ def _ensure_title_sync_base(
         # The overwrite import path updates an existing version row without
         # changing its id/version_no, so the file identity is part of the lock.
         raise HTTPException(409, "素材内容已更新，请重新生成标题预览")
+    if (
+        resource is not None
+        and "base_name" in session
+        and str(resource["name"] or "") != str(session.get("base_name") or "")
+    ):
+        raise HTTPException(409, "素材名称已变化，请重新生成标题预览")
 
 
 def _commit_resource_iteration_sync(
@@ -150,7 +157,7 @@ def _commit_resource_iteration_sync(
         raise HTTPException(400, "请先替换所有不在标准字体库中的字体")
     is_title_sync = session.get("purpose") == "title_sync"
     if is_title_sync:
-        _ensure_title_sync_base(_version_row(db, resource_id), session)
+        _ensure_title_sync_base(_version_row(db, resource_id), session, resource)
     preview_paths = list(session.get("preview_paths") or [])
     split_paths = list(session.get("split_paths") or [])
     if session.get("preview_status") != "ready" or len(preview_paths) != 1:
@@ -193,8 +200,11 @@ def _commit_resource_iteration_sync(
             db.execute("BEGIN IMMEDIATE")
         latest = _version_row(db, resource_id)
         if is_title_sync:
-            _ensure_title_sync_base(latest, session)
-        if not can_manage_resource(db, _resource_row(db, resource_id), user):
+            current_resource = _resource_row(db, resource_id)
+            if not can_manage_resource(db, current_resource, user):
+                raise HTTPException(403, "无管理权限")
+            _ensure_title_sync_base(latest, session, current_resource)
+        elif not can_manage_resource(db, _resource_row(db, resource_id), user):
             raise HTTPException(403, "无管理权限")
         if before_commit is not None:
             before_commit(db)
@@ -239,6 +249,24 @@ def _commit_resource_iteration_sync(
             "UPDATE resources SET current_version = ?, updated_by = ?, updated_at = ? WHERE id = ?",
             (version_no, int(user["id"]), now_iso(), resource_id),
         )
+        if is_title_sync:
+            from app.services.resource_title_governance import reconcile_title_governance_after_title_commit
+
+            committed_resource = db.execute(
+                """SELECT r.name, v.ppt_path FROM resources r
+                   JOIN resource_versions v ON v.id = ? WHERE r.id = ?""",
+                (int(version["id"]), resource_id),
+            ).fetchone()
+            if committed_resource is not None:
+                reconcile_title_governance_after_title_commit(
+                    db,
+                    owner_id=int(user["id"]),
+                    resource_id=resource_id,
+                    resource_name=str(committed_resource["name"] or ""),
+                    version_id=int(version["id"]),
+                    version_no=version_no,
+                    ppt_path=str(committed_resource["ppt_path"] or ""),
+                )
         result = {"resource_id": resource_id, "version_no": version_no, "created": 1}
         db.execute(
             "INSERT INTO resource_import_commits (session_id, owner_id, result_json, created_at) VALUES (?, ?, ?, ?)",

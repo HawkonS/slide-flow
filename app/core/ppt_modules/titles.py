@@ -483,17 +483,123 @@ def _remove_template_title_obstacles(slide, presentation, template_title) -> lis
     return removed
 
 
+def _normalized_title_text(value: str) -> str:
+    return _WHITESPACE_RE.sub(" ", value or "").strip()
+
+
+def _remove_title_shapes_by_text(slide, remove_title: str) -> list[str]:
+    """Remove one unambiguous old title whose text matches, preserving unrelated body text."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    expected = _normalized_title_text(remove_title)
+    if not expected:
+        raise TitleEditError("empty_current_title", "请填写当前页面上的标题")
+
+    def match_kind(shape) -> str:
+        if not getattr(shape, "has_text_frame", False):
+            return ""
+        if getattr(shape, "has_table", False) or getattr(shape, "has_chart", False):
+            return ""
+        if expected == _normalized_title_text(shape.text_frame.text):
+            return "full"
+        if expected == _normalized_title_text(_first_text(shape)):
+            return "paragraph"
+        return ""
+
+    def walk(shapes, ancestors=()):
+        for shape in list(shapes):
+            try:
+                is_group = shape.shape_type == MSO_SHAPE_TYPE.GROUP
+            except Exception:
+                is_group = False
+            if is_group:
+                yield from walk(shape.shapes, ancestors + (shape,))
+            else:
+                yield shape, ancestors
+
+    title_shape = slide.shapes.title
+    title_text = (
+        _normalized_title_text(title_shape.text_frame.text)
+        if title_shape is not None and getattr(title_shape, "has_text_frame", False)
+        else ""
+    )
+    matched: list[tuple[object, tuple, str]] = []
+    if title_shape is not None and title_text:
+        title_kind = match_kind(title_shape)
+        if title_kind:
+            matched.append((title_shape, (), title_kind))
+    for shape, ancestors in walk(slide.shapes):
+        if title_shape is not None and shape._element is title_shape._element:
+            continue
+        if getattr(shape, "is_placeholder", False):
+            continue
+        kind = match_kind(shape)
+        if kind:
+            matched.append((shape, ancestors, kind))
+    if not matched:
+        for container in (slide.slide_layout.shapes, slide.slide_layout.slide_master.shapes):
+            for shape, ancestors in walk(container):
+                if getattr(shape, "is_placeholder", False):
+                    continue
+                kind = match_kind(shape)
+                if kind:
+                    matched.append((shape, ancestors, kind))
+    if not matched:
+        raise TitleEditError(
+            "current_title_not_found",
+            "页面上没有与填写的当前标题完全相同的文字，未做修改，请重新核对",
+        )
+    if len(matched) > 1:
+        raise TitleEditError(
+            "current_title_ambiguous",
+            "找到多个文字相同的标题文本，无法确定要删除哪一个，未做修改；请改用标准模板重做整页",
+        )
+
+    shape, ancestors, kind = matched[0]
+    removed_text = _first_text(shape) or expected
+    remove_shape = kind == "full" or shape is title_shape
+    if not remove_shape:
+        # A mixed text box may contain the title as its first paragraph and
+        # unrelated body text below it. Remove only the matching paragraph.
+        paragraphs = list(shape.text_frame.paragraphs)
+        for paragraph in paragraphs:
+            if _normalized_title_text(_paragraph_text(paragraph)) != expected:
+                continue
+            paragraph._p.getparent().remove(paragraph._p)
+            break
+        remove_shape = not _normalized_title_text(shape.text_frame.text)
+    if remove_shape:
+        shape._element.getparent().remove(shape._element)
+        for ancestor in reversed(ancestors):
+            try:
+                if len(list(ancestor.shapes)) == 0 and ancestor._element.getparent() is not None:
+                    ancestor._element.getparent().remove(ancestor._element)
+            except Exception:
+                pass
+
+    if title_shape is not None and not title_text:
+        title_shape._element.getparent().remove(title_shape._element)
+    if slide.shapes.title is not None:
+        raise TitleEditError("has_title_placeholder", "该页还有未匹配的标准标题占位符，请核对当前标题")
+    return [removed_text]
+
+
 def apply_template_title(
     source_path: Path,
     template_path: Path,
     target_path: Path,
     new_title: str,
+    remove_title: str | None = None,
 ) -> dict[str, str]:
-    """Add a title placeholder from a standard template after removing the guessed old title.
+    """Add a title placeholder from a standard template after removing the old title.
 
     The chosen template contributes a real slide-level title placeholder and
     its layout-level placeholder defaults. Everything else on the source slide
-    is kept. The preview lets the user verify the visual result before iterating.
+    is kept. Without ``remove_title`` a real slide-level title placeholder is
+    replaced directly; only when no title placeholder exists is the old title
+    guessed heuristically. When ``remove_title`` is supplied, only top-level
+    shapes whose full text matches it exactly are removed. The preview lets the
+    user verify the visual result.
     """
     from pptx import Presentation
     from pptx.oxml.ns import qn
@@ -513,8 +619,6 @@ def apply_template_title(
     if len(presentation.slides) != 1:
         raise TitleEditError("not_single_slide", "仅单页 PPT 支持标题联动")
     slide = presentation.slides[0]
-    if slide.shapes.title is not None:
-        raise TitleEditError("has_title_placeholder", "该页已有标准标题占位符")
 
     try:
         template_presentation = Presentation(str(template_path))
@@ -527,7 +631,17 @@ def apply_template_title(
     if template_title is None or not getattr(template_title, "has_text_frame", False):
         raise TitleEditError("template_no_title_placeholder", "该标准模板没有可用的标题占位符")
 
-    removed_titles = _remove_template_title_obstacles(slide, presentation, template_title)
+    existing_title = slide.shapes.title
+    if remove_title is not None:
+        removed_titles = _remove_title_shapes_by_text(slide, remove_title)
+    elif existing_title is not None and getattr(existing_title, "has_text_frame", False):
+        # With only one target title supplied, the real slide-level title
+        # placeholder is the source of truth. Remove the whole old placeholder
+        # and let the chosen template supply its replacement styling.
+        removed_titles = [_first_text(existing_title)] if _first_text(existing_title) else []
+        existing_title._element.getparent().remove(existing_title._element)
+    else:
+        removed_titles = _remove_template_title_obstacles(slide, presentation, template_title)
     old_title = removed_titles[0] if removed_titles else ""
 
     slide_title_el = copy.deepcopy(template_title._element)

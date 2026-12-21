@@ -65,6 +65,7 @@ class TitleSyncPreviewPayload(ApiPayload):
     name: str
     template_id: int | None = Field(default=None, gt=0)
     rebuild_from_template: bool = False
+    current_title: str | None = Field(default=None, max_length=500)
 
 
 class TitleGovernanceDecisionPayload(ApiPayload):
