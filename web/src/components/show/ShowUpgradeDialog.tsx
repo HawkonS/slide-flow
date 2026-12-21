@@ -570,15 +570,6 @@ export function ShowUpgradeDialog({
       {draftChip}
     </>
   );
-  const panelIntro = activeTab === "upgrade"
-    ? { title: "资源升级", description: "将页面里引用的素材升级到新版本，核对改动后创建新版本。", meta: `${updates.length} 待升级` }
-    : activeTab === "reorganize"
-      ? { title: "组织页面", description: "增删当前放映里的页面，按需整理内容。", meta: `${organizedResources.length} 页` }
-      : activeTab === "order"
-        ? { title: "调整顺序", description: "拖动卡片调整播放顺序；仅调整顺序会直接保存当前放映，不创建新版本。", meta: hasOrderOnlyChange ? "顺序已调整" : `${organizedResources.length} 页` }
-        : activeTab === "existing"
-          ? { title: "从已有放映选择", description: "选择另一份放映的最新版本，把它作为当前放映的下一版本。", meta: "会删除来源" }
-          : { title: "上传新文件", description: "上传一份新 PPT，经过单页素材导入流程后自动发布为当前放映的下一版本。", meta: "保留旧版本" };
   const content = (
     <>
         {/* 弹窗模式才需要自己的标题栏；页面模式由外层页头承担 */}
@@ -625,17 +616,6 @@ export function ShowUpgradeDialog({
           </nav>
         </div>
 
-        {/* 各页签共用同一套标题、说明和内容内边距 */}
-        {!(view === "detail" && activeTab === "upgrade") && (
-          <div className="flex shrink-0 items-start justify-between gap-4 border-b px-5 py-4 sm:px-6">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold">{panelIntro.title}</h2>
-              <p className="mt-1 text-sm leading-5 text-muted-foreground">{panelIntro.description}</p>
-            </div>
-            <Badge variant="outline" className="mt-0.5 shrink-0 text-xs font-normal">{panelIntro.meta}</Badge>
-          </div>
-        )}
-
         {/* 内容区（flex-1, overflow） */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {activeTab === "existing" || activeTab === "upload" ? (
@@ -679,7 +659,7 @@ export function ShowUpgradeDialog({
             <PageOrderGrid
               ariaLabel="调整播放顺序"
               hideCount
-              className="px-5 pb-4 pt-4 sm:px-6"
+              className="px-5 pb-4 pt-2 sm:px-6"
               resources={organizedResources}
               onChange={(ids) => handlePickerChange(ids)}
               disabled={isAnyPending}
@@ -883,7 +863,7 @@ function ReorganizeContent({
   onResourcesLoaded?: (resources: PickerResource[]) => void;
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3 px-5 py-4 sm:px-6">
+    <section className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1">
         <ResourcePicker
           value={pickerValue}
@@ -896,14 +876,16 @@ function ReorganizeContent({
             preview_url: resource.preview_url,
           }))}
           showSelectedSidebar
-          selectedSidebarPosition="left"
+          selectedSidebarPosition="right"
+          selectedSidebarWidth="wide"
           showViewModeSwitch
           showDensitySwitch={false}
+          hideFrame
           selectedThumbnails
           className="h-full"
         />
       </div>
-      <p className="shrink-0 text-xs text-muted-foreground">仅调整顺序会直接保存当前放映；新增或删除资源会创建新版本。</p>
+      <p className="shrink-0 px-5 pb-4 pt-3 text-xs text-muted-foreground sm:px-6">仅调整顺序会直接保存当前放映；新增或删除资源会创建新版本。</p>
     </section>
   );
 }

@@ -76,12 +76,16 @@ export interface ResourcePickerProps {
   showSelectedSidebar?: boolean;
   /** 已选清单的位置，创建放映时置于左侧 */
   selectedSidebarPosition?: "left" | "right";
+  /** 已选清单使用与版本迭代右侧信息栏一致的宽度。 */
+  selectedSidebarWidth?: "default" | "wide";
   /** 用于在跨页选择时立即显示已选资源的名称和预览。 */
   selectedResources?: PickerResource[];
   /** 是否显示卡片/表格切换（默认关闭，创建放映页开启） */
   showViewModeSwitch?: boolean;
   /** 是否显示卡片密度切换（默认开启） */
   showDensitySwitch?: boolean;
+  /** 外层页面已经提供容器边框时，隐藏选择器自身的边框。 */
+  hideFrame?: boolean;
   /** 已选清单是否支持拖动排序（默认开启；关闭后顺序只在专门的排序视图调整） */
   sortable?: boolean;
   /** 已选清单只用缩略图网格展示（版本迭代的组织页面场景） */
@@ -114,9 +118,11 @@ export function ResourcePicker({
   onResourcesLoaded,
   showSelectedSidebar = true,
   selectedSidebarPosition = "right",
+  selectedSidebarWidth = "default",
   selectedResources,
   showViewModeSwitch = false,
   showDensitySwitch = true,
+  hideFrame = false,
   sortable = true,
   selectedThumbnails = false,
   singleSelect = false,
@@ -450,19 +456,19 @@ export function ResourcePicker({
   const gridColsClass =
     density === "compact"
       ? "grid-cols-3 sm:grid-cols-4 lg:grid-cols-6"
-      : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4";
+      : "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]";
 
   return (
-    <div className={cn("flex min-h-0 flex-col rounded-md border bg-background", className)}>
+    <div className={cn("flex min-h-0 flex-col bg-background", !hideFrame && "rounded-md border", className)}>
       {/* Filters and selection tools share one compact toolbar row. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-5 py-2 sm:px-6">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             {...searchInput}
             placeholder="搜索名称或主体"
             className={cn(
-              "h-7 w-48 rounded-md pl-7 text-xs",
+              "h-8 w-56 rounded-md pl-8 text-xs",
               search.trim() !== "" && "border-primary/40 bg-primary/5",
             )}
           />
@@ -606,7 +612,7 @@ export function ResourcePicker({
       {/* 主体：左网格 + 可选右侧栏 */}
       <div className={cn("flex min-h-0 flex-1 overflow-hidden", selectedSidebarPosition === "left" ? "flex-col sm:flex-row" : "flex-row")}>
         {/* 左：网格区 */}
-        <div className={cn("min-h-0 flex-1 overflow-auto p-3", selectedSidebarPosition === "left" ? "order-1 sm:order-2" : "order-1")}>
+        <div className={cn("min-h-0 flex-1 overflow-auto px-5 py-4 sm:px-6", selectedSidebarPosition === "left" ? "order-1 sm:order-2" : "order-1")}>
           {isLoading && !data ? (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> 加载资源…
@@ -748,10 +754,15 @@ export function ResourcePicker({
         {/* 右：已选清单侧栏 */}
         {showSelectedSidebar && (
           <div className={cn(
-            "flex min-h-0 shrink-0 flex-col bg-muted/30",
+            "flex min-h-0 shrink-0 flex-col",
+            selectedSidebarWidth === "wide" ? "bg-muted/40" : "bg-muted/30",
             selectedSidebarPosition === "left"
-              ? "order-2 max-h-40 w-full border-t sm:order-1 sm:max-h-none sm:w-56 sm:border-r"
-              : "order-2 w-56 border-l",
+              ? selectedSidebarWidth === "wide"
+                ? "order-2 max-h-40 w-full border-t sm:order-1 sm:max-h-none sm:w-[360px] sm:border-r"
+                : "order-2 max-h-40 w-full border-t sm:order-1 sm:max-h-none sm:w-56 sm:border-r"
+              : selectedSidebarWidth === "wide"
+                ? "order-2 w-[360px] max-w-[45%] border-l"
+                : "order-2 w-56 border-l",
           )}>
             <div className="flex items-center justify-between border-b px-3 py-2 text-xs">
               <span>

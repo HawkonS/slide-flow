@@ -65,7 +65,7 @@ export function PageOrderGrid({
   const [dragOverSide, setDragOverSide] = React.useState<"before" | "after" | null>(null);
   const [moveFromPage, setMoveFromPage] = React.useState("");
   const [moveToPosition, setMoveToPosition] = React.useState("1");
-  const [cardWidth, setCardWidth] = React.useState(190);
+  const [cardWidth, setCardWidth] = React.useState(260);
   const [previewResourceId, setPreviewResourceId] = React.useState<number | null>(null);
   const gridRef = React.useRef<HTMLOListElement>(null);
   const autoScrollRef = React.useRef<{ clientY: number; frame: number | null }>({ clientY: 0, frame: null });
@@ -150,11 +150,13 @@ export function PageOrderGrid({
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col", className)}>
-      <div className="mb-3 flex shrink-0 flex-col gap-2 border-b pb-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b pb-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {title
             ? <h2 className="min-w-0 truncate text-base font-semibold">{title}</h2>
-            : !hideCount && <span className="shrink-0 text-sm font-medium">共 {resources.length} 页</span>}
+            : !hideCount
+              ? <span className="shrink-0 text-sm font-medium">共 {resources.length} 页</span>
+              : <span className="shrink-0 text-xs text-muted-foreground">拖动卡片排序，或按页码移动</span>}
           <Tooltip>
             <TooltipTrigger asChild>
               <button type="button" className="inline-flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="查看排序规则">
@@ -167,9 +169,9 @@ export function PageOrderGrid({
             </TooltipContent>
           </Tooltip>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto sm:shrink-0 sm:justify-end">
-          <div className="flex w-full items-center gap-2 rounded-lg border bg-muted/30 px-2 py-1.5 shadow-sm sm:w-auto">
-            <span className="whitespace-nowrap text-xs font-medium text-muted-foreground">移动页面</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="flex h-8 items-center gap-1 rounded-md border bg-background pl-2.5 pr-1">
+            <span className="whitespace-nowrap text-xs text-muted-foreground">移动</span>
             <div className="flex items-center gap-1">
               <Input
                 id={`${formId}-move-from`}
@@ -180,7 +182,7 @@ export function PageOrderGrid({
                 disabled={disabled}
                 onChange={(event) => setMoveFromPage(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Enter") moveToPagePosition(); }}
-                className="h-8 w-14 bg-muted/30 text-center"
+                className="h-6 w-12 border-input/70 bg-muted/30 px-1 text-center text-xs"
                 aria-label="当前页码"
                 placeholder="原页"
               />
@@ -194,20 +196,20 @@ export function PageOrderGrid({
                 disabled={disabled}
                 onChange={(event) => setMoveToPosition(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Enter") moveToPagePosition(); }}
-                className="h-8 w-14 bg-muted/30 text-center"
+                className="h-6 w-12 border-input/70 bg-muted/30 px-1 text-center text-xs"
                 aria-label="目标位置"
                 placeholder="目标"
               />
-              <Button type="button" size="sm" className="h-8 px-2.5" disabled={disabled || ids.length === 0} onClick={moveToPagePosition}>移动</Button>
+              <Button type="button" size="sm" className="h-6 px-2 text-xs" disabled={disabled || ids.length === 0} onClick={moveToPagePosition}>移动</Button>
             </div>
           </div>
-          <div className="hidden items-center gap-1.5 rounded-lg border bg-muted/30 px-2 py-1.5 shadow-sm sm:flex">
-            <span className="mr-0.5 text-xs font-medium text-muted-foreground">缩略图</span>
+          <div className="hidden h-8 items-center gap-0.5 rounded-md border bg-background pl-2 pr-1 sm:flex">
+            <span className="mr-1 text-xs text-muted-foreground">缩略图</span>
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="h-8 w-8 border-0 shadow-none"
+              className="h-7 w-7"
               title="缩小缩略图"
               aria-label="缩小缩略图"
               disabled={cardWidth <= minCardWidth}
@@ -226,9 +228,9 @@ export function PageOrderGrid({
             />
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="icon"
-              className="h-8 w-8 border-0 shadow-none"
+              className="h-7 w-7"
               title="放大缩略图"
               aria-label="放大缩略图"
               disabled={cardWidth >= maxCardWidth}

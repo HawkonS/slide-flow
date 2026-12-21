@@ -93,7 +93,8 @@ async function fixture(t, options = {}) {
     if (pathname === "/api/resources/ids" || pathname === "/api/resources/pick-ids") return json({ ids: [1, 2, 5] });
     if (pathname === "/api/resources/5") return json({ resource: resource5 });
     if (pathname === "/api/shows" && request.method() === "GET") {
-      return json({ items: [target], total: 1, page: 1, page_size: 12, all_tags: [], all_subjects: [] });
+      const items = options.existingSource ? [target, options.existingSource] : [target];
+      return json({ items, total: items.length, page: 1, page_size: 12, all_tags: [], all_subjects: ["产品"] });
     }
     if (pathname === "/api/shows" && request.method() === "POST") {
       calls.shows.push(request.postDataJSON());
@@ -183,7 +184,8 @@ async function openMergeDialog(page, source) {
   await page.getByRole("button", { name: "版本迭代", exact: true }).click();
   await page.getByRole("heading", { name: "版本迭代", exact: true }).waitFor();
   await page.getByRole("button", { name: source === "upload" ? /^上传新文件/ : /^从已有放映选择/ }).click();
-  await page.getByRole("heading", { name: source === "upload" ? "上传新文件" : "从已有放映选择", exact: true }).waitFor();
+  if (source === "upload") await page.getByRole("button", { name: /上传新的 PPT 文件/ }).waitFor();
+  else await page.getByLabel("搜索来源放映", { exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0,
     "replacement must continue inline in the version iteration page");
   assert.equal(await page.getByRole("group", { name: "合并来源" }).count(), 0,
@@ -256,6 +258,31 @@ test("creation is new-only and merge upload goes straight to the single-page imp
   assert.equal(await page.getByRole("heading", { name: "版本信息", exact: true }).count(), 0);
   assert.equal(calls.merge.length, 0);
   assert.equal(calls.iterate.length, 0);
+});
+
+test("existing-show picker keeps only the filter row and card grid, then confirms from the selected card", async (t) => {
+  const source = {
+    ...target, id: 22, name: "来源放映", series_id: "other-series", version_no: 5,
+    latest_version_no: 5, version_count: 2, resources: pages, all_resource_ids: [1, 2],
+  };
+  const { page } = await fixture(t, { existingSource: source });
+  await page.goto(`${origin}/shows/7`);
+  await page.getByRole("button", { name: "版本迭代", exact: true }).click();
+  await page.getByRole("heading", { name: "版本迭代", exact: true }).waitFor();
+  await page.getByRole("button", { name: /^从已有放映选择/ }).click();
+  const filterInput = page.getByLabel("搜索来源放映", { exact: true });
+  await filterInput.waitFor();
+  await page.getByText("状态", { exact: true }).waitFor();
+  await page.getByText("主体", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^排序/ }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.getByText("已选来源", { exact: true }).count(), 0,
+    "the existing-show picker should not have a selected-source sidebar");
+  await page.getByRole("group", { name: "来源放映" }).getByRole("button").filter({ hasText: "来源放映" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("heading", { name: "确认引入《来源放映》", exact: true }).waitFor();
+  await dialog.getByLabel("变更说明", { exact: false }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "确认合并并删除来源放映", exact: true }).isDisabled(), true);
 });
 
 test("merge upload pre-fills material metadata from the target show and keeps it after choosing a file", async (t) => {

@@ -21,6 +21,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -233,7 +234,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
         )}
 
         {sourceMode === "existing" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-5 py-2 sm:px-6">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -276,7 +277,9 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
               </span>
             </div>
 
-            <div className="flex-1 px-5 py-4 sm:px-6">
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
               {isLoading ? (
                 <div className="flex h-[260px] items-center justify-center gap-2 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />加载放映素材…
@@ -287,7 +290,7 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
                   <p className="text-xs">换一个搜索或筛选条件，或确认来源放映有管理权限且不属于当前系列</p>
                 </div>
               ) : (
-                <div role="group" aria-label="来源放映" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                <div role="group" aria-label="来源放映" className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
                   {candidates.map((candidate) => {
                     const preview = firstPreview(candidate);
                     const active = selected?.id === candidate.id;
@@ -354,59 +357,8 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
                 </Button>
               </div>
             )}
-
-            {selected && (
-              <section className="mx-5 mb-4 shrink-0 rounded-lg border sm:mx-6">
-                <div className="space-y-2 border-b border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <div className="space-y-1">
-                      <p className="font-medium">来源《{selected.name}》将被删除</p>
-                      <p className="text-xs leading-5">
-                        来源的 {selected.version_count ?? 1} 个版本、{pageCount(selected)} 页页面组合
-                        {activeShareCount > 0 ? `、${activeShareCount} 个有效分享链接` : ""}会被删除，且不能恢复。
-                        来源页面的单页素材本身不会被删除；当前放映的旧版本和旧分享链接不受影响。
-                      </p>
-                      {selected.is_standard && <p className="text-xs font-medium">来源是标准放映，合并后该标准放映将消失。</p>}
-                    </div>
-                  </div>
-                </div>
-                <div className="grid gap-3 p-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="show-merge-name">新版本名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
-                    <Input
-                      id="show-merge-name"
-                      maxLength={200}
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                      placeholder={target.name}
-                    />
-                    <p className="text-xs text-muted-foreground">留空则继承当前放映名称</p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="show-merge-note">变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
-                    <Input
-                      id="show-merge-note"
-                      maxLength={5000}
-                      value={changeNote}
-                      onChange={(event) => setChangeNote(event.target.value)}
-                      placeholder="说明本次合并的来源和影响"
-                    />
-                  </div>
-                </div>
-                <label className="flex items-start gap-2 border-t px-4 py-3 text-xs">
-                  <Checkbox
-                    checked={confirmed}
-                    onCheckedChange={(value) => setConfirmed(value === true)}
-                    disabled={mutation.isPending}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    我确认删除来源放映及其全部版本、分享链接和置顶记录，并理解此操作不能恢复。
-                  </span>
-                </label>
-              </section>
-            )}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
@@ -465,20 +417,107 @@ export function ShowMergeDialog({ open, onOpenChange, target, onSuccess, initial
           </div>
         )}
 
-        <footer className="flex shrink-0 flex-col-reverse gap-2 border-t px-6 py-3 sm:flex-row sm:justify-end">
-          <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
+        <footer className="flex shrink-0 items-center justify-between gap-2 border-t px-6 py-3">
           {sourceMode === "existing" ? (
-            <Button variant="destructive" disabled={!canSubmit} onClick={() => mutation.mutate()}>
-              {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              确认合并并删除来源放映
-            </Button>
+            <>
+              <span className="text-xs text-muted-foreground">点击一份来源放映，确认后引入为下一版本</span>
+              <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
+            </>
           ) : (
+            <div className="ml-auto flex items-center gap-2">
+              <Button variant="outline" onClick={() => close(false)} disabled={mutation.isPending}>取消</Button>
             <Button onClick={goUpload} disabled={!changeNote.trim()}>
               <ArrowRight className="h-4 w-4" />
               下一步：上传文件
             </Button>
+            </div>
           )}
         </footer>
+
+        <Dialog
+          open={sourceMode === "existing" && selected !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !mutation.isPending) {
+              setSelected(null);
+              setConfirmed(false);
+            }
+          }}
+        >
+          <DialogContent className="max-w-2xl">
+            {selected && (
+              <>
+                <DialogHeader>
+                  <DialogTitle>确认引入《{selected.name}》</DialogTitle>
+                  <DialogDescription>
+                    将把来源的最新版 v{selected.version_no} 作为《{target.name}》的下一版本。请核对删除范围并填写版本信息。
+                  </DialogDescription>
+                </DialogHeader>
+                <section className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/20 dark:text-amber-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="space-y-1">
+                      <p className="font-medium">来源《{selected.name}》将被删除</p>
+                      <p className="text-xs leading-5">
+                        来源的 {selected.version_count ?? 1} 个版本、{pageCount(selected)} 页页面组合
+                        {activeShareCount > 0 ? `、${activeShareCount} 个有效分享链接` : ""}会被删除，且不能恢复。
+                        来源页面的单页素材本身不会被删除；当前放映的旧版本和旧分享链接不受影响。
+                      </p>
+                      {selected.is_standard && <p className="text-xs font-medium">来源是标准放映，合并后该标准放映将消失。</p>}
+                    </div>
+                  </div>
+                </section>
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="show-merge-name">新版本名称 <span className="text-xs font-normal text-muted-foreground">（选填）</span></Label>
+                    <Input
+                      id="show-merge-name"
+                      maxLength={200}
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder={target.name}
+                    />
+                    <p className="text-xs text-muted-foreground">留空则继承当前放映名称</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="show-merge-note">变更说明 <span className="text-destructive" aria-hidden="true">*</span></Label>
+                    <Input
+                      id="show-merge-note"
+                      maxLength={5000}
+                      value={changeNote}
+                      onChange={(event) => setChangeNote(event.target.value)}
+                      placeholder="说明本次合并的来源和影响"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-xs">
+                  <Checkbox
+                    checked={confirmed}
+                    onCheckedChange={(value) => setConfirmed(value === true)}
+                    disabled={mutation.isPending}
+                    className="mt-0.5"
+                  />
+                  <span>我确认删除来源放映及其全部版本、分享链接和置顶记录，并理解此操作不能恢复。</span>
+                </label>
+                <DialogFooter className="gap-2">
+                  <Button
+                    variant="outline"
+                    disabled={mutation.isPending}
+                    onClick={() => {
+                      setSelected(null);
+                      setConfirmed(false);
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button variant="destructive" disabled={!canSubmit} onClick={() => mutation.mutate()}>
+                    {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                    确认合并并删除来源放映
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
     </>
   );
 
