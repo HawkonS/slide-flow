@@ -247,6 +247,8 @@ export function serializeTags(tags: string[]): string {
 export interface ShowResourceAccessible {
   id: number;
   accessible: true;
+  /** 单页素材详情标识；仅后端确认当前用户可见该素材时返回 */
+  detail_token?: string;
   name: string;
   hidden: boolean;
   version_no: number;

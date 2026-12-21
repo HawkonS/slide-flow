@@ -188,6 +188,8 @@ def _serialize_show_resource(db: sqlite3.Connection, resource_id: int, version_n
             "id": resource_id,
             "accessible": True,
             "name": resource["name"],
+            # 可访问页才返回单页详情标识，供放映详情跳转到对应素材（固定到该页引用版本）。
+            "detail_token": str(resource["detail_token"] or ""),
             "version_no": version_no,
             "latest_version_no": latest_version_no,
             "preview_url": asset_preview_url(png_path, thumb=True) or (f"/api/resources/{resource_id}/preview-thumb?version_id={version_id}" if png_path else None),

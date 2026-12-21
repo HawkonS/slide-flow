@@ -72,6 +72,32 @@ class ShowReviewTests(unittest.TestCase):
                     self.assertEqual(response.json()['show']['id'], expected)
         self.assertEqual([r['id'] for r in self.client.get(address + '?version=latest').json()['show']['resources']], [self.extra])
 
+    def test_detail_exposes_single_page_token_only_for_viewable_resources(self):
+        response = self.client.get(f'/api/shows/{self.show_id}')
+        self.assertEqual(response.status_code, 200, response.text)
+        pages = {r['id']: r for r in response.json()['show']['resources']}
+        own_token = self.db.execute('SELECT detail_token FROM resources WHERE id = ?', (self.own,)).fetchone()[0]
+        self.assertTrue(pages[self.own]['accessible'])
+        self.assertEqual(pages[self.own]['detail_token'], own_token)
+        self.assertEqual(pages[self.own]['version_no'], 1)
+        self.assertFalse(pages[self.private]['accessible'])
+        self.assertNotIn('detail_token', pages[self.private])
+
+        # 素材迭代后，放映仍固定引用旧版本，返回的版本号应保持不变。
+        self.upgrade_resource(self.own)
+        own = next(r for r in self.client.get(f'/api/shows/{self.show_id}').json()['show']['resources'] if r['id'] == self.own)
+        self.assertEqual(own['version_no'], 1)
+        self.assertEqual(own['detail_token'], own_token)
+
+        # 换一个看不到该素材的查看者时，不得返回它的单页详情标识。
+        self.current_user = self.bob
+        pages = {r['id']: r for r in self.client.get(f'/api/shows/{self.show_id}').json()['show']['resources']}
+        self.assertFalse(pages[self.own]['accessible'])
+        self.assertNotIn('detail_token', pages[self.own])
+        bob_token = self.db.execute('SELECT detail_token FROM resources WHERE id = ?', (self.private,)).fetchone()[0]
+        self.assertTrue(pages[self.private]['accessible'])
+        self.assertEqual(pages[self.private]['detail_token'], bob_token)
+
     def test_detail_version_lookup_is_limited_to_its_series_and_never_falls_back(self):
         other = self.insert_show([self.extra])
         self.db.execute('UPDATE shows SET version_no = 99 WHERE id = ?', (other,))
