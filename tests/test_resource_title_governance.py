@@ -76,6 +76,16 @@ class TitleInspectionTests(unittest.TestCase):
         self.assertEqual([row["resource_id"] for row in tool.applicable_rows(rows)], [3])
         self.assertEqual(len(tool.applicable_rows(rows, include_review=True)), 3)
 
+    def test_csv_report_neutralizes_formula_like_titles(self):
+        row = tool.inspect_resource(source_row(), lambda ref: ['=HYPERLINK("https://example.invalid","x")'])
+        with tempfile.TemporaryDirectory() as directory:
+            _, csv_path = tool.write_report(
+                Path(directory), [row], tool.finalize_results([row]),
+            )
+            report = csv_path.read_text(encoding="utf-8-sig")
+        self.assertIn("\"'=HYPERLINK(", report)
+        self.assertNotIn(',=HYPERLINK(', report)
+
 
 class TitleApplyTests(unittest.TestCase):
     def setUp(self):

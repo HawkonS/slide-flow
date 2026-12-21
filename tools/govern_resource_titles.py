@@ -242,10 +242,14 @@ def write_report(report_dir: Path, rows: list[dict[str, Any]], summary: dict[str
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for row in rows:
-            writer.writerow({
+            values = {
                 **{key: row.get(key) for key in CSV_FIELDS},
                 "flags": ";".join(FLAG_LABELS.get(flag, flag) for flag in row.get("flags", [])),
                 "needs_review": "是" if row.get("needs_review") else "",
+            }
+            writer.writerow({
+                key: f"'{value}" if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+                for key, value in values.items()
             })
     lines = [
         f"扫描总数：{summary['total']}",
