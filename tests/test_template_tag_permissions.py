@@ -20,7 +20,7 @@ class TemplateTagPermissionTests(unittest.TestCase):
         self.db.executescript(
             """
             CREATE TABLE users (id INTEGER PRIMARY KEY, role TEXT NOT NULL);
-            INSERT INTO users VALUES (1, 'admin'), (2, 'admin');
+            INSERT INTO users VALUES (1, 'user'), (2, 'user'), (3, 'admin'), (4, 'system_admin');
             CREATE TABLE templates (
                 id INTEGER PRIMARY KEY,
                 owner_id INTEGER NOT NULL,
@@ -52,7 +52,7 @@ class TemplateTagPermissionTests(unittest.TestCase):
             "INSERT INTO user_tags (user_id, tag_name) VALUES (2, 'company-leader')"
         )
         self.assertTrue(can_view_template(self.db, self.template, self.user))
-        self.assertTrue(can_manage_template(self.db, self.template, self.user))
+        self.assertFalse(can_manage_template(self.db, self.template, self.user))
 
         self.db.execute("DELETE FROM user_tags WHERE user_id = 2")
         self.assertFalse(can_view_template(self.db, self.template, self.user))
@@ -62,7 +62,14 @@ class TemplateTagPermissionTests(unittest.TestCase):
         self.db.execute("INSERT INTO template_visibility VALUES (10, 2)")
         self.db.execute("INSERT INTO template_management VALUES (10, 2)")
         self.assertTrue(can_view_template(self.db, self.template, self.user))
-        self.assertTrue(can_manage_template(self.db, self.template, self.user))
+        self.assertFalse(can_manage_template(self.db, self.template, self.user))
+
+    def test_both_admin_roles_manage_every_template(self):
+        for user_id in (3, 4):
+            with self.subTest(user_id=user_id):
+                user = self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+                self.assertTrue(can_view_template(self.db, self.template, user))
+                self.assertTrue(can_manage_template(self.db, self.template, user))
 
     def test_scope_user_replacement_rejects_missing_users_before_deleting_existing_grants(self):
         self.db.execute("INSERT INTO template_visibility VALUES (10, 2)")

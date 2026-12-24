@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.permissions import can_view_show
-from app.core.permissions import is_system_admin
+from app.core.permissions import is_admin
 from app.core.permissions import require_user
 from app.routers.dependencies import (
     db_dep,
@@ -300,7 +300,7 @@ def get_download_file(
     row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "任务不存在")
-    if int(row["owner_id"]) != int(user["id"]) and not is_system_admin(user):
+    if int(row["owner_id"]) != int(user["id"]) and not is_admin(user):
         raise HTTPException(403, "无权访问此任务")
     if row["task_type"] != "download":
         raise HTTPException(400, "任务类型不匹配")

@@ -5,10 +5,9 @@ from __future__ import annotations
 from app.config import settings
 from app.core.oss import is_oss_ref
 from app.core.permissions import (
-    ROLE_OPERATIONS_ADMIN,
     can_manage_resource,
     can_view_resource,
-    is_system_admin,
+    is_admin,
     require_admin,
     require_user,
 )
@@ -18,7 +17,6 @@ from app.schemas.resources import ShareLinkPayload, ShareLinksBulkPayload
 from app.services.files import _safe_abs, asset_preview_url
 from app.core.sanitize import sanitize_html
 from app.services.resources import _resource_row, _version_row
-from app.services.tagging import tag_relation_join
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
@@ -158,9 +156,9 @@ def list_share_links(
     row = _resource_row(db, resource_id)
     if not can_view_resource(db, row, user):
         raise HTTPException(403, "无权查看该素材")
-    owner_clause = "" if is_system_admin(user) else " AND created_by = :share_creator"
+    owner_clause = "" if is_admin(user) else " AND created_by = :share_creator"
     params: dict[str, Any] = {"resource_id": resource_id}
-    if not is_system_admin(user):
+    if not is_admin(user):
         params["share_creator"] = int(user["id"])
     rows = db.execute(
         f"""
@@ -185,24 +183,8 @@ def _share_owner_clause(
     user: sqlite3.Row,
     db: sqlite3.Connection,
 ) -> tuple[str, dict[str, Any]]:
-    if is_system_admin(user):
+    if is_admin(user):
         return "1=1", {}
-    if user["role"] == ROLE_OPERATIONS_ADMIN:
-        management_tag_join = tag_relation_join(db, "resource_management_tags", "rmt")
-        user_id = int(user["id"])
-        return (
-            "(st.created_by = :share_uid"
-            " OR r.owner_id = :manage_uid"
-            " OR r.management_scope = 'public'"
-            " OR (r.management_scope = 'partial' AND EXISTS ("
-            "SELECT 1 FROM resource_management rm "
-            "WHERE rm.resource_id = r.id AND rm.user_id = :manage_uid))"
-            " OR (r.management_scope = 'partial' AND EXISTS ("
-            "SELECT 1 FROM resource_management_tags rmt "
-            f"JOIN user_tags ut ON {management_tag_join} "
-            "WHERE rmt.resource_id = r.id AND ut.user_id = :manage_uid)))",
-            {"share_uid": user_id, "manage_uid": user_id},
-        )
     return "st.created_by = :share_uid", {"share_uid": int(user["id"])}
 
 
@@ -413,9 +395,7 @@ def revoke_share_link(
     db: sqlite3.Connection = Depends(db_dep),
 ) -> dict[str, bool]:
     row = _resource_row(db, resource_id)
-    can_manage_all = is_system_admin(user) or (
-        user["role"] == ROLE_OPERATIONS_ADMIN and can_manage_resource(db, row, user)
-    )
+    can_manage_all = is_admin(user)
     if not can_manage_all and not can_view_resource(db, row, user):
         raise HTTPException(403, "无权查看该素材")
     creator_clause = "" if can_manage_all else " AND created_by = ?"

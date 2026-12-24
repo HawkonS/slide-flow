@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { isSystemAdminRole } from "@/lib/types";
+import { isAdminRole } from "@/lib/types";
 
 export type LibraryVisibilityMode = "self" | "all";
 
@@ -15,7 +15,7 @@ const LIBRARY_VISIBILITY_KEY = ["library-visibility"] as const;
  */
 export function useLibraryVisibility() {
   const { user, offline } = useAuth();
-  const available = isSystemAdminRole(user?.role) && !offline;
+  const available = isAdminRole(user?.role) && !offline;
   const query = useQuery({
     queryKey: LIBRARY_VISIBILITY_KEY,
     queryFn: ({ signal }) =>

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.fonts import FontResolutionError, missing_fonts
-from app.core.permissions import is_system_admin
+from app.core.permissions import is_admin
 from app.core.permissions import require_admin
 from app.core.permissions import require_user
 from app.core.ppt import detect_ppt_fonts, merge_pptx_files
@@ -206,7 +206,7 @@ def list_templates(
     uid = int(user["id"])
     # ── 可见性 SQL 条件 ──
     params: dict[str, Any] = {"vis_uid": uid}
-    if is_system_admin(user):
+    if is_admin(user):
         vis_cond = "1=1"
     else:
         tag_join = tag_relation_join(db, "template_visibility_tags", "tvt")

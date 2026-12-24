@@ -451,8 +451,10 @@ class DownloadPermissionTests(unittest.TestCase):
         response = self.client.get(f'/api/downloads/{task_id}/status')
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['task'], {'status': 'pending', 'progress': 0, 'message': ''})
-        self.authenticate(3)
+        self.authenticate(1)
         self.assertEqual(self.client.get(f'/api/downloads/{task_id}/status').status_code, 403)
+        self.authenticate(3)
+        self.assertEqual(self.client.get(f'/api/downloads/{task_id}/status').status_code, 200)
         self.authenticate(4)
         self.assertEqual(self.client.get(f'/api/downloads/{task_id}/status').status_code, 200)
 
@@ -518,10 +520,10 @@ class DownloadPermissionTests(unittest.TestCase):
                         if name.endswith('.pptx'):
                             self.assertNotRegex(name, r'[/\\]')
 
-    def test_operations_admin_cannot_download_another_users_artifact(self):
+    def test_both_admin_roles_can_download_another_users_artifact(self):
         task_id, _ = self.generate(owner_id=1)
         self.authenticate(3)
-        self.assertEqual(self.client.get(f'/api/downloads/{task_id}/file').status_code, 403)
+        self.assertEqual(self.client.get(f'/api/downloads/{task_id}/file').status_code, 200)
         self.authenticate(4)
         self.assertEqual(self.client.get(f'/api/downloads/{task_id}/file').status_code, 200)
 

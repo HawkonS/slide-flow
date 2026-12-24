@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.fonts import missing_fonts
-from app.core.permissions import can_manage_resource, is_system_admin
+from app.core.permissions import can_manage_resource, is_admin
 from app.core.ppt import detect_ppt_fonts
 from app.core.sanitize import sanitize_html
 from app.db import known_font_aliases
@@ -396,7 +396,7 @@ def _serialize_resources_lite(
     }
 
     can_manage_by_id: dict[int, bool] = {}
-    if is_system_admin(user):
+    if is_admin(user):
         can_manage_by_id = {resource_id: True for resource_id in resource_ids}
     else:
         user_id = int(user["id"])

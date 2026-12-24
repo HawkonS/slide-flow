@@ -1004,3 +1004,21 @@ test('non-admin users cannot see or request the administrator browsing scope', a
   assert.equal(await page.getByRole('menuitem', { name: /素材浏览范围/ }).count(), 0);
   assert.equal(requests.some((request) => request.p === '/api/user/library-visibility'), false);
 });
+
+test('operations admins can switch the material-library browsing scope', async (t) => {
+  const { page, libraryVisibilitySaves } = await fixture(t, {
+    width: 1024,
+    currentUser: { ...user, id: 3, username: 'operator', name: '运营管理员', role: 'admin' },
+  });
+  await page.goto(origin + '/resources');
+  await page.getByRole('button', { name: /浏览范围：与我可见的一致/ }).waitFor();
+  await page.getByRole('button', { name: /用户菜单/ }).click();
+  await page.getByRole('menuitem', { name: /素材浏览范围/ }).click();
+  const dialog = page.getByRole('dialog', { name: '素材浏览范围' });
+  await dialog.waitFor();
+  await dialog.getByRole('radio', { name: /管理员全部内容/ }).check();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(libraryVisibilitySaves, ['all']);
+  await page.getByRole('button', { name: /浏览范围：管理员全部内容/ }).waitFor();
+});

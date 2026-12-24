@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.core.permissions import is_admin
-from app.core.permissions import is_system_admin
+from app.core.permissions import is_admin
 from app.core.storage import safe_filename
 from app.services.common import (
     _json_loads,
@@ -252,7 +252,7 @@ def _template_scope_matches_user_tag(
 
 
 def can_view_template(db: sqlite3.Connection, template: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     if int(template["owner_id"]) == int(user["id"]):
         return True
@@ -274,7 +274,7 @@ def can_view_template(db: sqlite3.Connection, template: sqlite3.Row, user: sqlit
 
 
 def can_manage_template(db: sqlite3.Connection, template: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     # 模板仅允许管理员级别（运营管理员 / 系统管理员）维护
     if not is_admin(user):

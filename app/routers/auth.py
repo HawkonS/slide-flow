@@ -15,7 +15,7 @@ from app.core.permissions import (
     LIBRARY_VISIBILITY_PREF_KEY,
     can_view_show,
     get_library_visibility_mode,
-    require_system_admin,
+    require_admin,
     require_user,
     set_library_visibility_mode,
 )
@@ -462,7 +462,7 @@ def update_user_preferences(
 
 @router.get("/user/library-visibility")
 def get_library_visibility(
-    user: sqlite3.Row = Depends(require_system_admin),
+    user: sqlite3.Row = Depends(require_admin),
     db: sqlite3.Connection = Depends(db_dep),
 ) -> dict[str, str]:
     """读取管理员自己的素材库浏览范围。"""
@@ -472,7 +472,7 @@ def get_library_visibility(
 @router.put("/user/library-visibility")
 def update_library_visibility(
     payload: LibraryVisibilityPayload,
-    user: sqlite3.Row = Depends(require_system_admin),
+    user: sqlite3.Row = Depends(require_admin),
     db: sqlite3.Connection = Depends(db_dep),
 ) -> dict[str, str]:
     """保存管理员自己的素材库浏览范围。"""

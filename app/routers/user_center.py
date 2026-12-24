@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.permissions import (
     require_user,
-    is_system_admin,
+    is_admin,
     can_view_resource,
     can_view_show,
     can_manage_resource,
@@ -328,7 +328,7 @@ def my_home_stats(
 ) -> dict[str, Any]:
     """首页工作台统计：平台总数、我的可见/管理/创建和任务汇总。"""
     user_id = int(user["id"])
-    system_admin = is_system_admin(user)
+    manage_all = is_admin(user)
 
     def _scope_count(
         table: str,
@@ -342,7 +342,7 @@ def my_home_stats(
     ) -> int:
         series_expr = "CASE WHEN t.series_id <> '' THEN t.series_id ELSE CAST(t.id AS TEXT) END"
         count_expr = f"COUNT(DISTINCT {series_expr})" if distinct_series else "COUNT(*)"
-        if system_admin:
+        if manage_all:
             sql = f"SELECT {count_expr} FROM {table} t"
             if where_extra:
                 sql += f" WHERE {where_extra}"
@@ -420,7 +420,7 @@ def my_home_stats(
     jobs_total_sql = "SELECT COUNT(*) FROM tasks WHERE archived_at IS NULL"
     tasks_total = int(
         db.execute(jobs_total_sql).fetchone()[0]
-        if system_admin
+        if manage_all
         else db.execute(jobs_total_sql + " AND owner_id = ?", (user_id,)).fetchone()[0]
     )
     tasks_upload = _own_task_count(" AND task_type = 'batch_split_import'")

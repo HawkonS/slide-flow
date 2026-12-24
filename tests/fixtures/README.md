@@ -116,7 +116,14 @@ changed.
 The administrator material-library browsing review adds GET and PUT
 `/api/user/library-visibility` plus the `LibraryVisibilityPayload` model. The
 resource list, resource IDs, resource neighbors and show list accept an optional
-`library` flag: system-admin requests with `library=true` apply their saved
+`library` flag: administrator requests with `library=true` apply their saved
 account preference, while other callers, standard shows and administrative
 surfaces retain existing behavior. No existing route was removed or model
 changed.
+
+Operations administrators use the same preference endpoints and material
+management permission checks as system administrators. Their saved `all` mode
+includes all material in library lists; their library lists return to ordinary
+visibility in `self` mode. Management pages and selectors show the full
+manageable set, while system-only configuration and upgrade endpoints remain
+restricted to system administrators.

@@ -16,6 +16,8 @@ from app.core.permissions import (
     LIBRARY_VISIBILITY_ALL,
     LIBRARY_VISIBILITY_PREF_KEY,
     LIBRARY_VISIBILITY_SELF,
+    can_manage_resource,
+    can_manage_show,
     can_view_resource,
     can_view_show,
     require_user,
@@ -214,7 +216,7 @@ class AdminLibraryVisibilityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return sorted(int(item["id"]) for item in response.json()["items"])
 
-    def test_preference_defaults_to_self_persists_and_is_admin_only(self):
+    def test_preference_defaults_to_self_persists_for_both_admin_roles(self):
         response = self.client.get("/api/user/library-visibility")
         self.assertEqual(response.json(), {"mode": "self"})
 
@@ -251,21 +253,16 @@ class AdminLibraryVisibilityTests(unittest.TestCase):
         self.assertEqual(bypass.status_code, 400)
 
         self.current_user = self.operations
-        self.assertEqual(self.client.get("/api/user/library-visibility").status_code, 403)
         self.assertEqual(
-            self.client.put("/api/user/library-visibility", json={"mode": "all"}).status_code,
-            403,
+            self.client.get("/api/user/library-visibility").json(),
+            {"mode": "self"},
         )
-        self.db.execute(
-            "UPDATE user_preferences SET pref_value = 'all' WHERE user_id = ? AND pref_key = ?",
-            (int(self.operations["id"]), LIBRARY_VISIBILITY_PREF_KEY),
-        )
-        self.db.commit()
+        self.set_preference("all")
 
         alice_resource = self.insert_resource(
             owner=self.alice, name="运营不可见的私有素材"
         )
-        self.assertNotIn(
+        self.assertIn(
             alice_resource,
             self.ids("/api/resources", library="true"),
         )
@@ -280,6 +277,41 @@ class AdminLibraryVisibilityTests(unittest.TestCase):
             self.client.get("/api/user/library-visibility").json(),
             {"mode": "self"},
         )
+
+    def test_operations_admin_has_same_material_management_rights_as_system_admin(self):
+        private_resource = self.insert_resource(owner=self.alice, name="private-resource")
+        private_show = self.insert_show(owner=self.alice, name="private-show")
+        self.current_user = self.operations
+
+        self.assertNotIn(private_resource, self.ids("/api/resources", library="true"))
+        resource_row = self.db.execute(
+            "SELECT * FROM resources WHERE id = ?", (private_resource,)
+        ).fetchone()
+        show_row = self.db.execute(
+            "SELECT * FROM shows WHERE id = ?", (private_show,)
+        ).fetchone()
+        for admin in (self.admin, self.operations):
+            self.assertTrue(can_view_resource(self.db, resource_row, admin))
+            self.assertTrue(can_manage_resource(self.db, resource_row, admin))
+            self.assertTrue(can_view_show(self.db, show_row, admin))
+            self.assertTrue(can_manage_show(self.db, show_row, admin))
+        # The library filter narrows lists only; direct management still works.
+        self.assertEqual(self.client.get(f"/api/resources/{private_resource}").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/shows/{private_show}").status_code, 200)
+        self.assertIn(private_resource, self.ids("/api/resources"))
+        self.assertIn(private_show, self.ids("/api/shows"))
+
+        self.set_preference("all")
+        self.assertIn(private_resource, self.ids("/api/resources", library="true"))
+        self.assertIn(private_show, self.ids("/api/shows", library="true"))
+        self.assertEqual(self.client.get(f"/api/resources/{private_resource}").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/shows/{private_show}").status_code, 200)
+
+        self.set_preference("self")
+        self.assertNotIn(private_resource, self.ids("/api/resources", library="true"))
+        self.assertNotIn(private_show, self.ids("/api/shows", library="true"))
+        self.assertIn(private_resource, self.ids("/api/resources"))
+        self.assertIn(private_show, self.ids("/api/shows"))
 
     def test_resource_library_uses_self_visibility_unless_all_is_saved(self):
         own = self.insert_resource(owner=self.admin, name="own")

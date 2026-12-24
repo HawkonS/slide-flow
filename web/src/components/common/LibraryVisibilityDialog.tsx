@@ -131,7 +131,7 @@ export function LibraryVisibilityDialog({
         )}
 
         <p className="text-xs leading-5 text-muted-foreground">
-          只影响「单页素材」和「放映素材」的列表、数量和筛选。你的管理权限不变，管理页面、选择器、标准放映和直接链接仍按原有权限工作。
+          只影响「单页素材」和「放映素材」的列表、数量和筛选，不改变管理权限。运营管理员与系统管理员在素材上具备相同的管理能力；系统升级、配置等系统管理能力仍只属于系统管理员。管理页面和选择器不随此设置筛选。
         </p>
 
         <DialogFooter>

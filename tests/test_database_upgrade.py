@@ -216,9 +216,10 @@ class DatabaseUpgradeTests(unittest.TestCase):
 
     def test_permission_label_ids_backfill_without_changing_access(self):
         before = self.permission_matrix()
-        # Ordinary users cannot manage templates even with an explicit grant.
+        # Ordinary users cannot manage templates; both administrator roles have
+        # the same material-management access.
         self.assertEqual(before, {2: (True, True, True, False), 3: (True, True, True, True),
-                                  4: (True, False, True, True)})
+                                  4: (True, True, True, True)})
         database.init_db()
         self.assertEqual(self.permission_matrix(), before)
         for table, expected_ids in (
@@ -453,7 +454,7 @@ class DatabaseUpgradeTests(unittest.TestCase):
         self.assertEqual(self.row('resources', 21)['detail_token'], 'G' * 43)
         self.assert_healthy()
 
-    def test_unmatched_legacy_user_label_remains_unprivileged(self):
+    def test_unmatched_legacy_user_label_does_not_change_permissions(self):
         self.insert('user_tags', user_id=4, tag_name='deleted-definition')
         self.db.commit()
         before = self.permission_matrix()
@@ -461,7 +462,9 @@ class DatabaseUpgradeTests(unittest.TestCase):
         label = self.db.execute("SELECT tag_name, tag_id FROM user_tags WHERE tag_name = 'deleted-definition'").fetchone()
         self.assertEqual(tuple(label), ('deleted-definition', None))
         self.assertEqual(self.permission_matrix(), before)
-        self.assertFalse(can_manage_resource(self.db, self.row('resources', 20), self.row('users', 4)))
+        # The label stays without a definition; the account keeps the access
+        # granted by its administrator role.
+        self.assertTrue(can_manage_resource(self.db, self.row('resources', 20), self.row('users', 4)))
         self.assert_healthy()
 
 

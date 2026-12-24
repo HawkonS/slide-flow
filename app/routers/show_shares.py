@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from app.config import settings
 from app.core.oss import is_oss_ref
-from app.core.permissions import ROLE_OPERATIONS_ADMIN, can_manage_show, can_view_resource, can_view_show, is_system_admin, require_admin, require_user
+from app.core.permissions import can_manage_show, can_view_resource, can_view_show, is_admin, require_admin, require_user
 from app.db import now_iso
 from app.routers.dependencies import db_dep, db_read_dep
 from app.schemas.resources import ShareLinkPayload, ShareLinksBulkPayload
 from app.services.files import _safe_abs, asset_preview_url
 from app.services.shows import _show_row
-from app.services.tagging import tag_relation_join
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse, RedirectResponse
@@ -69,25 +68,10 @@ def _share_status(row: sqlite3.Row, current_time: str) -> str:
 
 
 def _show_share_owner_clause(user: sqlite3.Row, db: sqlite3.Connection) -> tuple[str, dict[str, Any]]:
-    if is_system_admin(user):
+    if is_admin(user):
         return "1=1", {}
     user_id = int(user["id"])
-    if user["role"] != ROLE_OPERATIONS_ADMIN:
-        return "st.created_by = :share_uid", {"share_uid": user_id}
-    tag_join = tag_relation_join(db, "show_management_tags", "smt", "ut")
-    return (
-        "(st.created_by = :share_uid"
-        " OR s.owner_id = :manage_uid"
-        " OR s.management_scope = 'public'"
-        " OR (s.management_scope = 'partial' AND EXISTS ("
-        "SELECT 1 FROM show_management sm "
-        "WHERE sm.show_id = s.id AND sm.user_id = :manage_uid))"
-        " OR (s.management_scope = 'partial' AND EXISTS ("
-        "SELECT 1 FROM show_management_tags smt "
-        f"JOIN user_tags ut ON {tag_join} "
-        "WHERE smt.show_id = s.id AND ut.user_id = :manage_uid)))",
-        {"share_uid": user_id, "manage_uid": user_id},
-    )
+    return "st.created_by = :share_uid", {"share_uid": user_id}
 
 
 def _managed_show_share_filter(
@@ -247,7 +231,7 @@ def list_show_share_links(
     db: sqlite3.Connection = Depends(db_read_dep),
 ) -> dict[str, list[dict[str, Any]]]:
     row = _show_row(db, show_id)
-    can_manage_all = is_system_admin(user) or can_manage_show(db, row, user)
+    can_manage_all = can_manage_show(db, row, user)
     if not can_manage_all and not can_view_show(db, row, user):
         raise _share_not_found()
     creator_clause = "" if can_manage_all else " AND created_by = ?"
@@ -288,7 +272,7 @@ def revoke_show_share_link(
     db: sqlite3.Connection = Depends(db_dep),
 ) -> dict[str, bool]:
     row = _show_row(db, show_id)
-    can_revoke_all = is_system_admin(user) or can_manage_show(db, row, user)
+    can_revoke_all = can_manage_show(db, row, user)
     if not can_revoke_all and not can_view_show(db, row, user):
         raise _share_not_found()
     creator_clause = "" if can_revoke_all else " AND created_by = ?"

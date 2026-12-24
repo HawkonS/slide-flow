@@ -11,8 +11,8 @@ from app.services.tagging import tag_relation_join
 
 
 # 角色常量
-ROLE_SYSTEM_ADMIN = "system_admin"   # 系统管理员：可越权访问/管理全部资源
-ROLE_OPERATIONS_ADMIN = "admin"     # 运营管理员：拥有运营管理功能，资源/放映需按归属判定
+ROLE_SYSTEM_ADMIN = "system_admin"   # 系统管理员：可管理全部素材和系统配置
+ROLE_OPERATIONS_ADMIN = "admin"     # 运营管理员：素材管理能力与系统管理员一致
 ROLE_USER = "user"                  # 普通用户
 
 ADMIN_ROLES = (ROLE_SYSTEM_ADMIN, ROLE_OPERATIONS_ADMIN)
@@ -100,18 +100,24 @@ def is_admin(user: sqlite3.Row) -> bool:
 
 
 def get_library_visibility_mode(db: sqlite3.Connection, user: sqlite3.Row | dict) -> str:
-    """Return the active material-library browsing mode for a system admin.
+    """Return the active material-library browsing mode for an administrator.
 
     Missing, invalid, or non-admin preferences fall back to ordinary user
-    visibility. The preference affects browsing only; access checks remain
-    unchanged.
+    visibility. The preference only narrows material-library lists; both admin
+    roles retain their normal view and management capabilities.
     """
-    if not is_system_admin(user):
+    if not is_admin(user):
         return LIBRARY_VISIBILITY_SELF
-    row = db.execute(
-        "SELECT pref_value FROM user_preferences WHERE user_id = ? AND pref_key = ?",
-        (int(user["id"]), LIBRARY_VISIBILITY_PREF_KEY),
-    ).fetchone()
+    try:
+        row = db.execute(
+            "SELECT pref_value FROM user_preferences WHERE user_id = ? AND pref_key = ?",
+            (int(user["id"]), LIBRARY_VISIBILITY_PREF_KEY),
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        # Legacy schemas used by upgrade checks may predate user_preferences.
+        if "no such table: user_preferences" in str(exc):
+            return LIBRARY_VISIBILITY_SELF
+        raise
     if row is not None and row["pref_value"] == LIBRARY_VISIBILITY_ALL:
         return LIBRARY_VISIBILITY_ALL
     return LIBRARY_VISIBILITY_SELF
@@ -141,10 +147,11 @@ def library_admin_all_enabled(
 ) -> bool:
     """Whether this request may include content outside the user's own visibility.
 
-    Only material-library requests consult the saved preference. Other
-    administrative surfaces keep their existing system-admin behavior.
+    Material-library requests honor the saved preference for either admin role.
+    Management and other administrative surfaces include all material for both
+    roles.
     """
-    if not is_system_admin(user):
+    if not is_admin(user):
         return False
     if not library:
         return True
@@ -159,9 +166,7 @@ def show_visibility_sql(
     include_admin_all: bool | None = None,
 ) -> str:
     """SQL equivalent of can_view_show, with an explicit admin-all override."""
-    admin_all = is_system_admin(user) and (
-        include_admin_all is None or include_admin_all
-    )
+    admin_all = is_admin(user) and (True if include_admin_all is None else include_admin_all)
     if admin_all:
         return "1=1"
     visibility_tag_join = tag_relation_join(db, "show_visibility_tags", "svt", "ut")
@@ -198,7 +203,7 @@ def _user_matches_resource_tag(
 
 
 def can_view_resource(db: sqlite3.Connection, resource: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     if int(resource["owner_id"]) == int(user["id"]):
         return True
@@ -221,7 +226,7 @@ def can_view_resource(db: sqlite3.Connection, resource: sqlite3.Row, user: sqlit
 
 def manageable_resource_ids(db: sqlite3.Connection, user: sqlite3.Row) -> set[int]:
     """Bulk equivalent of can_manage_resource for scan/import queries."""
-    if is_system_admin(user):
+    if is_admin(user):
         return {
             int(row["id"])
             for row in db.execute("SELECT id FROM resources WHERE deleted_at IS NULL").fetchall()
@@ -248,7 +253,7 @@ def manageable_resource_ids(db: sqlite3.Connection, user: sqlite3.Row) -> set[in
 
 
 def can_manage_resource(db: sqlite3.Connection, resource: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     if int(resource["owner_id"]) == int(user["id"]):
         return True
@@ -293,7 +298,7 @@ def _show_scope_matches_user_tag(
 
 
 def can_view_show(db: sqlite3.Connection, show: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     if int(show["owner_id"]) == int(user["id"]):
         return True
@@ -313,7 +318,7 @@ def can_view_show(db: sqlite3.Connection, show: sqlite3.Row, user: sqlite3.Row) 
 
 
 def can_manage_show(db: sqlite3.Connection, show: sqlite3.Row, user: sqlite3.Row) -> bool:
-    if is_system_admin(user):
+    if is_admin(user):
         return True
     if int(show["owner_id"]) == int(user["id"]):
         return True

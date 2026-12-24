@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.permissions import is_system_admin
+from app.core.permissions import is_admin
 from app.services.tagging import tag_relation_join
 from typing import Any
 import sqlite3
@@ -47,9 +47,7 @@ def _resource_visibility_sql(
         else "ut.tag_name = rmt.tag_name"
     )
 
-    admin_all = is_system_admin(user) and (
-        include_admin_all is None or include_admin_all
-    )
+    admin_all = is_admin(user) and (True if include_admin_all is None else include_admin_all)
     if admin_all:
         cond = "1=1"
     else:
@@ -66,7 +64,7 @@ def _resource_visibility_sql(
 
     if manageable_only:
         params["mgmt_uid"] = uid
-        if not is_system_admin(user):
+        if not is_admin(user):
             cond += (
                 f" AND ({alias}.owner_id = :mgmt_uid"
                 f" OR {alias}.management_scope = 'public'"
@@ -143,7 +141,7 @@ def _build_resource_query_sql(
         params["perm_uid"] = int(user["id"])
     elif permission == "managed":
         m_uid = int(user["id"])
-        if not is_system_admin(user):
+        if not is_admin(user):
             where_parts.append(
                 "(r.owner_id = :m_uid"
                 " OR r.management_scope = 'public'"

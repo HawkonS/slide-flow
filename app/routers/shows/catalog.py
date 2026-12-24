@@ -5,7 +5,7 @@ from __future__ import annotations
 from app.core.permissions import can_manage_show
 from app.core.permissions import can_view_resource
 from app.core.permissions import can_view_show
-from app.core.permissions import is_system_admin
+from app.core.permissions import is_admin
 from app.core.permissions import library_admin_all_enabled
 from app.core.permissions import require_admin
 from app.core.permissions import require_user
@@ -89,7 +89,7 @@ def list_shows(
 ) -> dict[str, Any]:
     _reject_removed_query_params(request, "tag")
     uid = int(user["id"])
-    system_admin = is_system_admin(user)
+    manage_all = is_admin(user)
 
     # ── 可见性 SQL 条件 ──
     vis_params: dict[str, Any] = {"vis_uid": uid}
@@ -149,7 +149,7 @@ def list_shows(
         where_parts.append("owner_id = :perm_uid")
         params["perm_uid"] = uid
     elif permission == "managed":
-        if not system_admin:
+        if not manage_all:
             management_tag_join = tag_relation_join(db, "show_management_tags", "smt", "ut")
             where_parts.append(
                 "(owner_id = :m_uid"

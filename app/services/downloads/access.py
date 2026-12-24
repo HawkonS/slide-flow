@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.core.permissions import can_view_resource, can_view_show, is_system_admin
+from app.core.permissions import can_view_resource, can_view_show, is_admin
 from app.services.shows import _show_row
 
 
@@ -53,7 +53,7 @@ def _get_download_task(
     row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "任务不存在")
-    if int(row["owner_id"]) != int(user["id"]) and not is_system_admin(user):
+    if int(row["owner_id"]) != int(user["id"]) and not is_admin(user):
         raise HTTPException(403, "无权访问此任务")
     if row["task_type"] != "download":
         raise HTTPException(400, "任务类型不匹配")
