@@ -371,7 +371,28 @@ def _strip_rels_entries(rels_xml: bytes, rel_ids: set[str]) -> bytes:
     return _serialize_rels_xml(root) if removed else rels_xml
 
 
-def _drop_relationship_refs(part_xml: bytes, rel_ids: set[str]) -> bytes:
+def _prune_empty_extension_containers(root: ET.Element) -> None:
+    """Drop extension wrappers left empty after their payload was removed."""
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if (
+                _local_name(child.tag) == "ext"
+                and len(child) == 0
+                and not (child.text or "").strip()
+            ):
+                parent.remove(child)
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if _local_name(child.tag) == "extLst" and len(child) == 0:
+                parent.remove(child)
+
+
+def _drop_relationship_refs(
+    part_xml: bytes,
+    rel_ids: set[str],
+    *,
+    prune_empty_extensions: bool = False,
+) -> bytes:
     """Remove XML references to relationships that were pruned.
 
     A standalone page may keep a hyperlink element whose relationship is gone
@@ -404,7 +425,127 @@ def _drop_relationship_refs(part_xml: bytes, rel_ids: set[str]) -> bytes:
                 parent.remove(child)
     if not changed:
         return part_xml
+    if prune_empty_extensions:
+        _prune_empty_extension_containers(root)
     return _serialize_xml_with_ns_preservation(root, part_xml)
+
+
+_EMBEDDED_MEDIA_REL_TYPE_SUFFIXES = ("/audio", "/video", "/media")
+_EMBEDDED_MEDIA_EXTENSIONS = frozenset({
+    ".3gp", ".aac", ".aif", ".aiff", ".avi", ".flac", ".m4a", ".m4v",
+    ".mkv", ".mov", ".mp3", ".mp4", ".mpeg", ".mpg", ".oga", ".ogg",
+    ".opus", ".wav", ".webm", ".wma", ".wmv",
+})
+
+
+def _is_embedded_media_relationship(relation: ET.Element, target: str) -> bool:
+    """Return whether a relationship points at embedded audio/video payload."""
+    relation_type = relation.attrib.get("Type", "").rstrip("/").lower()
+    if relation_type.endswith(_EMBEDDED_MEDIA_REL_TYPE_SUFFIXES):
+        return True
+    return (
+        target.startswith("ppt/media/")
+        and posixpath.splitext(target)[1].lower() in _EMBEDDED_MEDIA_EXTENSIONS
+    )
+
+
+def _drop_slide_media_playback(slide_xml: bytes) -> bytes:
+    """Remove playback metadata that depended on the dropped media.
+
+    The poster frame remains an ordinary picture.  Leaving the media timing or
+    the ``ppaction://media`` click action behind after its relationships are
+    gone would leave the page half-converted, which WPS may reject.
+    """
+    try:
+        root = ET.fromstring(slide_xml)
+    except ET.ParseError:
+        return slide_xml
+    changed = False
+    for parent in list(root.iter()):
+        for child in list(parent):
+            local = _local_name(child.tag)
+            if local == "timing":
+                parent.remove(child)
+                changed = True
+            elif (
+                local in {"hlinkClick", "hlinkHover"}
+                and child.attrib.get("action", "").lower().startswith("ppaction://media")
+            ):
+                parent.remove(child)
+                changed = True
+    if not changed:
+        return slide_xml
+    return _serialize_xml_with_ns_preservation(root, slide_xml)
+
+
+def _strip_embedded_media(entry_map: dict[str, bytes]) -> dict[str, bytes]:
+    """Drop embedded audio/video payloads from the package before splitting.
+
+    Single-page rendering only rasterizes the still slide, so a video's poster
+    image is enough.  Keeping the original media makes a page with a large
+    embedded video exceed the per-page upload limit even though the visible
+    slide is small.  Remove the media relationships, references and payloads
+    so the page can be rendered from its poster image.
+    """
+    dropped_ids: dict[str, set[str]] = {}
+    media_parts: set[str] = set()
+    for rels_path, rels_xml in entry_map.items():
+        if not rels_path.endswith(".rels"):
+            continue
+        try:
+            root = ET.fromstring(rels_xml)
+        except ET.ParseError:
+            continue
+        owner = _part_path_for_rels(rels_path)
+        base_dir = posixpath.dirname(owner) + "/" if owner else ""
+        for relation in root:
+            if relation.attrib.get("TargetMode", "").lower() == "external":
+                continue
+            target = _resolve_rel_path(base_dir, relation.attrib.get("Target", ""))
+            if target not in entry_map or not _is_embedded_media_relationship(relation, target):
+                continue
+            rel_id = relation.attrib.get("Id")
+            if rel_id:
+                dropped_ids.setdefault(rels_path, set()).add(rel_id)
+                media_parts.add(target)
+    if not dropped_ids:
+        return entry_map
+
+    modified = dict(entry_map)
+    for rels_path, rel_ids in dropped_ids.items():
+        modified[rels_path] = _strip_rels_entries(entry_map[rels_path], rel_ids)
+        owner = _part_path_for_rels(rels_path)
+        if not owner or owner not in entry_map:
+            continue
+        updated = _drop_relationship_refs(entry_map[owner], rel_ids, prune_empty_extensions=True)
+        if updated != entry_map[owner]:
+            if owner.startswith("ppt/slides/") and not owner.startswith("ppt/slides/_rels/"):
+                updated = _drop_slide_media_playback(updated)
+        modified[owner] = updated
+
+    # A video is usually referenced by both a `video` and a Microsoft `media`
+    # relationship.  Only remove the payload when no remaining relationship
+    # (for example an image or another slide) still needs it.
+    still_referenced: set[str] = set()
+    for rels_path, rels_xml in modified.items():
+        if not rels_path.endswith(".rels"):
+            continue
+        try:
+            root = ET.fromstring(rels_xml)
+        except ET.ParseError:
+            continue
+        owner = _part_path_for_rels(rels_path)
+        base_dir = posixpath.dirname(owner) + "/" if owner else ""
+        for relation in root:
+            if relation.attrib.get("TargetMode", "").lower() == "external":
+                continue
+            target = _resolve_rel_path(base_dir, relation.attrib.get("Target", ""))
+            if target in media_parts:
+                still_referenced.add(target)
+    for part in media_parts:
+        if part not in still_referenced:
+            modified.pop(part, None)
+    return modified
 
 
 def _complete_slide_dependencies(entry_map, needed, slide_path, master_path, layout_path):
@@ -459,6 +600,7 @@ def split_pptx_to_single_pages(
     *,
     max_total_bytes=None,
     report: dict | None = None,
+    strip_embedded_media: bool = False,
 ) -> list[Path]:
     """Create one PPTX per referenced slide by pruning presentation slide references.
 
@@ -476,10 +618,16 @@ def split_pptx_to_single_pages(
         max_total_bytes: Optional upper bound for the summed page bytes.
         report: Optional mutable dict filled with ``stripped_links``:
             ``[{"page": <1-based page>, "count": <dropped links>}]``.
+        strip_embedded_media: Remove embedded audio/video payloads and their
+            playback metadata from the split pages. Used for slide rendering,
+            which only needs each video's poster image. Defaults to keeping
+            every media part for download/split outputs.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     entries = _read_pptx_entries(pptx_path)
     entry_map: dict[str, bytes] = {name: data for name, data in entries}
+    if strip_embedded_media:
+        entry_map = _strip_embedded_media(entry_map)
 
     presentation_xml = entry_map.get("ppt/presentation.xml")
     rels_xml = entry_map.get("ppt/_rels/presentation.xml.rels")

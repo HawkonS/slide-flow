@@ -152,6 +152,7 @@ def _split_import_pages(
         progress_callback=progress_callback,
         max_total_bytes=max_total_bytes,
         report=report,
+        strip_embedded_media=True,
     )
     accepted: list[Path] = []
     source_indexes: list[int] = []

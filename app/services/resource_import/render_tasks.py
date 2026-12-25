@@ -452,6 +452,7 @@ def create_render_task(session: dict[str, Any]) -> sqlite3.Row:
             split_report = {}
             singles = split_pptx_to_single_pages(
                 source, source_dir, max_total_bytes=512 * 1024 * 1024, report=split_report,
+                strip_embedded_media=True,
             )
             if split_report.get("stripped_links"):
                 session["stripped_links"] = split_report["stripped_links"]
