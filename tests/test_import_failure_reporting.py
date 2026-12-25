@@ -15,13 +15,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from fastapi import HTTPException
+
 from app.core.errors import (
     IMPORT_GENERIC_MESSAGE,
     RENDERER_GENERIC_MESSAGE,
     import_public_message,
 )
 from app.core.ppt_modules.errors import PptStructureError
-from app.services.resource_import import sessions, streaming
+from app.services.resource_import import render_tasks, sessions, streaming
 from app.services.tasks import resource_import as task_module
 from app.services.tasks.records import _serialize_task
 
@@ -44,6 +46,26 @@ class PublicMessageTests(unittest.TestCase):
             import_public_message(RuntimeError("oss2 500 internal detail")),
             IMPORT_GENERIC_MESSAGE,
         )
+
+
+class PageInputErrorTests(unittest.TestCase):
+    def test_oversized_page_names_the_page_and_its_real_size(self):
+        error = render_tasks._page_pptx_error(33, 182869563)
+
+        self.assertIsInstance(error, PptStructureError)
+        message = str(error)
+        self.assertIn("第 33 页", message)
+        self.assertIn("174.4 MiB", message)
+        self.assertIn("120 MiB", message)
+        self.assertNotIn("Windows", message)
+        self.assertEqual(import_public_message(error, rendering=True), message)
+
+    def test_empty_page_is_reported_without_blaming_the_renderer(self):
+        message = str(render_tasks._page_pptx_error(7, 0))
+
+        self.assertIn("第 7 页", message)
+        self.assertIn("为空", message)
+        self.assertNotIn("Windows", message)
 
 
 class TaskFailureTests(unittest.TestCase):
@@ -168,6 +190,26 @@ class PreviewErrorPersistenceTests(unittest.TestCase):
         self.assertEqual(row["status"], "pending")
         params = json.loads(row["params"])
         self.assertEqual(params["workflow_state"], "awaiting_render")
+
+    def test_oversized_page_reaches_the_ui_without_blaming_windows(self):
+        self.session["mode"] = "ppt"
+        sessions._write_resource_import_session(self.session)
+        error = render_tasks._page_pptx_error(33, 182869563)
+
+        with patch.object(streaming, "ensure_render_task", side_effect=error):
+            with self.assertRaises(HTTPException) as caught:
+                streaming.preview_stream(self.session["session_id"], {"id": 1})
+
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(str(caught.exception.detail), str(error))
+        row = self._task()
+        self.assertEqual(row["status"], "failed")
+        params = json.loads(row["params"])
+        self.assertEqual(params["preview_error"], str(error))
+        self.assertEqual(params["error_kind"], "ppt_structure")
+        self.assertEqual(params["render_stage"], "failed")
+        current = sessions._load_resource_import_session_file(self.session["session_id"])
+        self.assertEqual(current["preview_error"], str(error))
 
 
 class StructureErrorMessageSerializationTests(unittest.TestCase):

@@ -22,6 +22,7 @@ from app.core.errors import render_public_message
 from app.core.fonts import normalize_font_name
 from app.core.oss import oss_key, oss_ref, storage as oss_storage
 from app.core.ppt import split_pptx_to_single_pages
+from app.core.ppt_modules.errors import PptStructureError
 from app.db import get_db, now_iso
 from app.services.files import _compress_hd_image
 from app.services.resource_import.remote_fonts import sha256_file
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 600
 MAX_ATTEMPTS = 5
+MAX_RENDER_PAGE_BYTES = 120 * 1024 * 1024
 MAX_OUTPUT_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_OUTPUT_BYTES = 512 * 1024 * 1024
 RENDER_RESULT_IO_CONCURRENCY = 4
@@ -53,6 +55,24 @@ RETRYABLE_ERROR_CODES = {
     "disk_pressure", "temporary_oss_error", "internal_error", "queue_full",
     "renderer_draining", "worker_unavailable",
 }
+
+
+def _page_pptx_error(page_number: int, size: int) -> PptStructureError:
+    """Return a terminal, user-facing error for an unusable page input.
+
+    The message names the page and its real size instead of blaming the
+    Windows renderer; retrying cannot fix a page that exceeds the upload
+    limit. ``page_number`` is 1-based in the source deck.
+    """
+    if size <= 0:
+        return PptStructureError(
+            f"第 {page_number} 页拆出的 PPTX 为空，无法渲染，请检查该页内容后重试"
+        )
+    return PptStructureError(
+        f"第 {page_number} 页拆出的 PPTX 为 {size / (1024 * 1024):.1f} MiB，"
+        f"超过 {MAX_RENDER_PAGE_BYTES // (1024 * 1024)} MiB 单页上限；"
+        "请删除或压缩该页内的大文件后重试"
+    )
 
 
 def touch_renderer_worker(
@@ -466,8 +486,9 @@ def create_render_task(session: dict[str, Any]) -> sqlite3.Row:
         pages: list[dict[str, Any]] = []
         for index, single in enumerate(singles):
             size = single.stat().st_size
-            if not 0 < size <= 120 * 1024 * 1024:
-                raise RuntimeError(f"第 {index + 1} 页 PPTX 为空或超过 120 MiB")
+            if not 0 < size <= MAX_RENDER_PAGE_BYTES:
+                page_number = int(original_indexes[index]) + 1
+                raise _page_pptx_error(page_number, size)
             # Keep the immutable local split for import and v1 fallback. A v2
             # worker only needs the full source, so upload singles on demand.
             source_ref = oss_ref(_task_key(task_id, "input", index, ".pptx"))

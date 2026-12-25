@@ -105,7 +105,8 @@ def preview_stream(session_id, user):
                         current, message, terminal=terminal,
                         error_kind=PPT_STRUCTURE_ERROR_KIND if terminal else None,
                     )
-                    raise HTTPException(400, "图片渲染任务创建失败，请检查 PPT 文件后重试") from exc
+                    detail = message if terminal else "图片渲染任务创建失败，请检查 PPT 文件后重试"
+                    raise HTTPException(400, detail) from exc
 
     async def body():
         def encode(event):
