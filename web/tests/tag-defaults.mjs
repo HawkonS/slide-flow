@@ -125,6 +125,15 @@ async function assertPopoverNotClipped(popover) {
   assert.deepEqual(clippingAncestors, [], 'tag popover must not be clipped by dialog scroll containers');
 }
 
+async function assertPopoverWheelScrolls(page, popover) {
+  const scrollArea = popover.locator('.overflow-y-auto').first();
+  await scrollArea.evaluate((element) => { element.scrollTop = 0; });
+  const bounds = await scrollArea.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + Math.min(80, bounds.height / 2));
+  await page.mouse.wheel(0, 240);
+  await until(async () => await scrollArea.evaluate((element) => element.scrollTop > 0));
+}
+
 for (const [routePath, apiPath, placeholder, usesSession = false] of [
   ['/resources', '/api/resources', '搜索标题、关键词'],
   ['/shows', '/api/shows', '搜索标题、关键词'],
@@ -325,6 +334,8 @@ test('show edit tag popover escapes the dialog scroll container and scrolls to e
   const bounds = await popover.boundingBox();
   assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 1000, 'tag popover stays inside the viewport');
 
+  await assertPopoverWheelScrolls(page, popover);
+
   const lastTag = popover.getByRole('button', { name: /^分类标签 12\b/ });
   await lastTag.scrollIntoViewIfNeeded();
   const lastTagIsHit = await lastTag.evaluate(el => {
@@ -341,17 +352,17 @@ test('show edit tag popover escapes the dialog scroll container and scrolls to e
 });
 
 test('free-input tag suggestions also escape the dialog and add a tag', async t => {
-  const resourceTagGroups = [{
-    category: '产品',
+  const resourceTagGroups = ['产品', '技术'].map((category, groupIndex) => ({
+    category,
     tags: Array.from({ length: 8 }, (_, i) => ({
-      id: 2000 + i,
-      name: `free-tag-${i + 1}`,
-      label: `自由标签 ${i + 1}`,
+      id: 2000 + groupIndex * 100 + i,
+      name: `free-tag-${groupIndex + 1}-${i + 1}`,
+      label: `自由标签 ${groupIndex + 1}-${i + 1}`,
       sort_order: i,
       usage_count: 1,
       default_scopes: [],
     })),
-  }];
+  }));
   const { page } = await fixture(t, { resourceTagGroups, resourceCustomTags: true });
   await page.goto(origin + '/manage/shows');
   await page.getByRole('button', { name: '更多操作', exact: true }).click();
@@ -362,8 +373,9 @@ test('free-input tag suggestions also escape the dialog and add a tag', async t 
   const popover = page.getByRole('dialog', { name: '标签建议' });
   await popover.waitFor();
   await assertPopoverNotClipped(popover);
-  await popover.getByRole('button', { name: /^自由标签 1\b/ }).dispatchEvent('mousedown');
-  await dialog.getByText('自由标签 1', { exact: true }).waitFor();
+  await assertPopoverWheelScrolls(page, popover);
+  await popover.getByRole('button', { name: /^自由标签 1-1\b/ }).dispatchEvent('mousedown');
+  await dialog.getByText('自由标签 1-1', { exact: true }).waitFor();
   await dialog.getByRole('heading', { name: '编辑信息', exact: true }).click();
   await popover.waitFor({ state: 'hidden' });
 });
