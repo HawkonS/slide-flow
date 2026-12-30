@@ -127,3 +127,8 @@ includes all material in library lists; their library lists return to ordinary
 visibility in `self` mode. Management pages and selectors show the full
 manageable set, while system-only configuration and upgrade endpoints remain
 restricted to system administrators.
+
+The personal year-in-review review adds GET `/api/me/year-in-review/{year}`.
+It returns read-only aggregates for the signed-in user only, with explicit
+time windows and a snapshot marker wherever history does not exist. It adds no
+writes, migrations, instrumentation or changes to existing routes.

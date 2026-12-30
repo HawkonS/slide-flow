@@ -12190,6 +12190,51 @@
           }
         }
       }
+    },
+    "/api/me/year-in-review/{year}": {
+      "get": {
+        "tags": [
+          "year_in_review"
+        ],
+        "summary": "My Year In Review",
+        "description": "Return only the signed-in user's report from existing records.",
+        "operationId": "my_year_in_review_api_me_year_in_review__year__get",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Year"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response My Year In Review Api Me Year In Review  Year  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

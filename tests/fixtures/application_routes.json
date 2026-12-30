@@ -2096,5 +2096,13 @@
     "methods": [
       "GET"
     ]
+  },
+  {
+    "path": "/api/me/year-in-review/{year}",
+    "name": "my_year_in_review",
+    "kind": "http",
+    "methods": [
+      "GET"
+    ]
   }
 ]
